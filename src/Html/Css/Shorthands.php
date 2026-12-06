@@ -249,8 +249,12 @@ final class Shorthands
                     $out['background-repeat'] = $lt;
                 } elseif (in_array($lt, ['fixed', 'scroll', 'local', 'border-box', 'padding-box', 'content-box'], true)) {
                     continue;
-                } elseif ($afterSlash) {
+                } elseif ($afterSlash && (in_array($lt, ['auto', 'cover', 'contain'], true) || Value::isLength($lt))
+                    && ($size === null || !str_contains($size, ' '))) {
                     $size = $size === null ? $t : $size . ' ' . $t;
+                    if (in_array($lt, ['cover', 'contain'], true)) {
+                        $afterSlash = false;
+                    }
                 } elseif (in_array($lt, ['left', 'right', 'top', 'bottom', 'center'], true) || Value::isLength($lt)) {
                     $pos[] = $t;
                 } elseif ($idx === count($layers) - 1 && Color::parse($t) !== null || $lt === 'currentcolor') {

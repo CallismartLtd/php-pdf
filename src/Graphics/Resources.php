@@ -26,6 +26,8 @@ final class Resources
     /** @var array<string,PdfReference> */
     private array $refs = [];
 
+    private ?ObjectStore $refStore = null;
+
     public function font(FontInterface $font): string
     {
         $key = $font->key();
@@ -61,6 +63,12 @@ final class Resources
      */
     public function ref(ObjectStore $store, string $name): PdfReference
     {
+        // References belong to one output pass: rendering a document twice
+        // must not reuse object numbers reserved in a previous store.
+        if ($this->refStore !== $store) {
+            $this->refStore = $store;
+            $this->refs = [];
+        }
         return $this->refs[$name] ??= $store->reserve();
     }
 
@@ -78,6 +86,9 @@ final class Resources
     /** Write every referenced resource into the store. */
     public function writeAll(ObjectStore $store): void
     {
+        if ($this->refStore !== $store) {
+            return;
+        }
         foreach ($this->fonts as [$name, $font]) {
             if (isset($this->refs[$name])) {
                 $font->embed($store, $this->refs[$name]);
