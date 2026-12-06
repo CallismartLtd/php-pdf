@@ -339,8 +339,7 @@ final class Painter
         $ls = $s->letterSpacing();
         $runs = $a->runs;
         if ($a->dynamic) {
-            $text = str_replace(['{{pages}}', '{{page}}'], [(string) $this->pageTotal, (string) $this->pageNumber], $a->text);
-            $text = preg_replace_callback('/\{\{(page|pages):([\w-]+)\}\}/', fn ($m) => $this->formatCounter($m[1] === 'page' ? $this->pageNumber : $this->pageTotal, $m[2]), $text) ?? $text;
+            $text = BoxBuilder::substituteCounters($a->text, $this->pageNumber, $this->pageTotal);
             $runs = [[$text, $runs[0][1]]];
         }
         $shadow = $this->textShadow($s);
@@ -352,29 +351,6 @@ final class Painter
             $this->c->text($x, $baseline, $text, $face, $size, $color, $ls);
             $x += $face->width($text, $size, $ls);
         }
-    }
-
-    private function formatCounter(int $n, string $style): string
-    {
-        return match ($style) {
-            'lower-roman' => strtolower($this->roman($n)),
-            'upper-roman' => $this->roman($n),
-            'decimal-leading-zero' => sprintf('%02d', $n),
-            default => (string) $n,
-        };
-    }
-
-    private function roman(int $n): string
-    {
-        $map = ['M' => 1000, 'CM' => 900, 'D' => 500, 'CD' => 400, 'C' => 100, 'XC' => 90, 'L' => 50, 'XL' => 40, 'X' => 10, 'IX' => 9, 'V' => 5, 'IV' => 4, 'I' => 1];
-        $s = '';
-        foreach ($map as $r => $v) {
-            while ($n >= $v) {
-                $s .= $r;
-                $n -= $v;
-            }
-        }
-        return $s;
     }
 
     /** @return array{float,float,Color}|null */

@@ -340,8 +340,11 @@ trait FlexLayout
             $self = strtolower($it->style->get('align-self'));
             $al = $self === 'auto' ? $alignItems : $self;
             $forcedW = null;
-            if (in_array($al, ['stretch', 'normal'], true) && $it->style->get('width') === 'auto' && $it->kind !== Box::IMAGE) {
-                $forcedW = max(0.0, $width - $it->margin[1] - $it->margin[3]);
+            if ($it->style->get('width') === 'auto' && $it->kind !== Box::IMAGE) {
+                $avail = max(0.0, $width - $it->margin[1] - $it->margin[3]);
+                $forcedW = in_array($al, ['stretch', 'normal'], true)
+                    ? $avail
+                    : min(max($this->minContent($it), min($this->maxContent($it), $avail)), $avail);
             }
             $it->forcedHeight = null;
             $basis = $it->style->toPoints(strtolower($it->style->get('flex-basis')), $containerH);

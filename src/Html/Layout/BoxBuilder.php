@@ -552,6 +552,44 @@ final class BoxBuilder
         $atom->descent = -$face->font->descent() * $size / 1000;
     }
 
+    /**
+     * Replace {{page}} / {{pages}} placeholders in a (cloned) box with real
+     * numbers and re-measure the affected words.
+     */
+    public function resolveDynamic(Box $box, int $page, int $total): void
+    {
+        foreach ($box->atoms ?? [] as $a) {
+            if ($a->dynamic) {
+                $a->text = self::substituteCounters($a->text, $page, $total);
+                $face = $a->runs[0][1];
+                $a->runs = [[$a->text, $face]];
+                $a->width = $face->width($a->text, $a->style->fontSize, $a->style->letterSpacing());
+                $a->dynamic = false;
+            }
+            if ($a->box !== null) {
+                $this->resolveDynamic($a->box, $page, $total);
+            }
+        }
+        foreach ($box->children as $c) {
+            $this->resolveDynamic($c, $page, $total);
+        }
+    }
+
+    public static function substituteCounters(string $text, int $page, int $total): string
+    {
+        return preg_replace_callback('/\{\{(page|pages)(?::([\w-]+))?\}\}/', function ($m) use ($page, $total) {
+            $n = $m[1] === 'page' ? $page : $total;
+            return match ($m[2] ?? '') {
+                'lower-roman' => strtolower(self::roman($n)),
+                'upper-roman' => self::roman($n),
+                'lower-alpha', 'lower-latin' => self::alpha($n),
+                'upper-alpha', 'upper-latin' => strtoupper(self::alpha($n)),
+                'decimal-leading-zero' => sprintf('%02d', $n),
+                default => (string) $n,
+            };
+        }, $text) ?? $text;
+    }
+
     // ------------------------------------------------------------------
     // Lists
     // ------------------------------------------------------------------

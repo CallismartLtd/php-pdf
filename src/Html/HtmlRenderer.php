@@ -345,14 +345,16 @@ final class HtmlRenderer
             $width = $contentW;
             $engine = new LayoutEngine($builder, 0.0, $width, false);
             if (preg_match('/^element\(\s*([\w-]+)\s*\)$/i', $content, $m)) {
-                $box = $running[strtolower($m[1])] ?? null;
-                if ($box === null) {
+                $source = $running[strtolower($m[1])] ?? null;
+                if ($source === null) {
                     continue;
                 }
+                $box = $source->deepClone();
                 $box->running = null;
                 $box->position = 'static';
+                $builder->resolveDynamic($box, $pageNo, $total);
             } else {
-                $text = $builder->contentText($content, null);
+                $text = BoxBuilder::substituteCounters($builder->contentText($content, null), $pageNo, $total);
                 if ($text === '') {
                     continue;
                 }
