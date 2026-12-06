@@ -20,10 +20,12 @@ final class Canvas
     private string $ops = '';
     /** @var array<string,true> resource names used by this canvas */
     private array $used = [];
-    /** @var list<array{float,float}> stack of [fillAlpha, strokeAlpha] */
+    /** @var list<array{float,float,float}> stack of [fillAlpha, strokeAlpha, groupAlpha] */
     private array $alphaStack = [];
     private float $fillAlpha = 1.0;
     private float $strokeAlpha = 1.0;
+    /** Opacity applied to everything drawn (multiplies colour alpha). */
+    private float $groupAlpha = 1.0;
 
     public function __construct(
         private readonly Resources $resources,
@@ -80,46 +82,59 @@ final class Canvas
 
     public function save(): self
     {
-        $this->alphaStack[] = [$this->fillAlpha, $this->strokeAlpha];
+        $this->alphaStack[] = [$this->fillAlpha, $this->strokeAlpha, $this->groupAlpha];
         $this->ops .= "q\n";
         return $this;
     }
 
     public function restore(): self
     {
-        [$this->fillAlpha, $this->strokeAlpha] = array_pop($this->alphaStack) ?? [1.0, 1.0];
+        [$this->fillAlpha, $this->strokeAlpha, $this->groupAlpha] = array_pop($this->alphaStack) ?? [1.0, 1.0, 1.0];
         $this->ops .= "Q\n";
         return $this;
     }
 
-    public function opacity(float $fill, ?float $stroke = null, ?string $blendMode = null): self
+    /**
+     * Set the opacity for everything drawn afterwards (until restore()).
+     * Colour alpha values multiply with it.
+     */
+    public function opacity(float $alpha, ?float $stroke = null, ?string $blendMode = null): self
     {
-        $stroke ??= $fill;
+        $this->groupAlpha = max(0.0, min(1.0, $alpha));
+        $this->setAlpha($this->groupAlpha, $stroke ?? $this->groupAlpha, $blendMode);
+        return $this;
+    }
+
+    /** Multiply the current opacity (for nested transparent groups). */
+    public function multiplyOpacity(float $alpha): self
+    {
+        return $this->opacity($this->groupAlpha * $alpha);
+    }
+
+    private function setAlpha(float $fill, float $stroke, ?string $blendMode = null): void
+    {
+        $fill = round($fill, 3);
+        $stroke = round($stroke, 3);
         if ($fill === $this->fillAlpha && $stroke === $this->strokeAlpha && $blendMode === null) {
-            return $this;
+            return;
         }
         $this->fillAlpha = $fill;
         $this->strokeAlpha = $stroke;
         $name = $this->use($this->resources->state($fill, $stroke, $blendMode));
         $this->ops .= "/{$name} gs\n";
-        return $this;
     }
 
     public function fillColor(Color $c): self
     {
         $this->ops .= $c->operator(false) . "\n";
-        if ($c->alpha < 1.0 || $this->fillAlpha < 1.0) {
-            $this->opacity($c->alpha, $this->strokeAlpha);
-        }
+        $this->setAlpha($this->groupAlpha * $c->alpha, $this->strokeAlpha);
         return $this;
     }
 
     public function strokeColor(Color $c): self
     {
         $this->ops .= $c->operator(true) . "\n";
-        if ($c->alpha < 1.0 || $this->strokeAlpha < 1.0) {
-            $this->opacity($this->fillAlpha, $c->alpha);
-        }
+        $this->setAlpha($this->fillAlpha, $this->groupAlpha * $c->alpha);
         return $this;
     }
 
@@ -356,13 +371,8 @@ final class Canvas
         $ops .= '1 0 ' . self::n($skew) . ' 1 ' . self::n($x) . ' ' . self::n($this->y($baseline)) . " Tm\n";
         $encoded = $face->font->encode($text);
         $ops .= $encoded . ($encoded[0] === '[' ? " TJ\n" : " Tj\n");
-        if ($color !== null && $color->alpha < 1.0) {
-            $this->save()->opacity($color->alpha);
-            $this->ops .= $ops . "ET\n";
-            $this->restore();
-        } else {
-            $this->ops .= $ops . "ET\n";
-        }
+        $this->setAlpha($this->groupAlpha * ($color?->alpha ?? 1.0), $this->groupAlpha * ($color?->alpha ?? 1.0));
+        $this->ops .= $ops . "ET\n";
         return $this;
     }
 
@@ -373,6 +383,7 @@ final class Canvas
     public function image(Image $image, float $x, float $y, float $w, float $h): self
     {
         $name = $this->use($this->resources->image($image));
+        $this->setAlpha($this->groupAlpha, $this->strokeAlpha);
         $this->ops .= "q\n" . self::n($w) . ' 0 0 ' . self::n($h) . ' ' . self::n($x) . ' ' . self::n($this->y($y + $h)) . " cm\n/{$name} Do\nQ\n";
         return $this;
     }
@@ -403,6 +414,7 @@ final class Canvas
             $coords = [$cx, $cy, 0, $cx, $cy, $r];
         }
         $name = $this->use($this->resources->shading($g->shading(array_map('floatval', $coords))));
+        $this->setAlpha($this->groupAlpha, $this->strokeAlpha);
         $this->ops .= "/{$name} sh\n";
         return $this->restore();
     }
