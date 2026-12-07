@@ -21,6 +21,7 @@ use Callismart\PhpPdf\Html\Layout\LayoutEngine;
 use Callismart\PhpPdf\Html\Layout\PageFlow;
 use Callismart\PhpPdf\Html\Layout\Painter;
 use Callismart\PhpPdf\Image\Image;
+use Callismart\PhpPdf\Svg\SvgImage;
 use Callismart\PhpPdf\Page;
 use Callismart\PhpPdf\PageSize;
 
@@ -28,7 +29,10 @@ use Callismart\PhpPdf\PageSize;
  * Renders HTML + CSS into a Document.
  */
 final class HtmlRenderer {
-	/** @var array<string,?Image> */
+	/** @var array<string,string> inline <svg> markup by placeholder id */
+	private array $inlineSvgs = [];
+
+	/** @var array<string,Image|SvgImage|null> */
 	private array $images = [];
 	private static ?Stylesheet $uaSheet = null;
 	/** @var array<string,array> */
@@ -197,6 +201,7 @@ final class HtmlRenderer {
 		}
 		// Force UTF-8 decoding in libxml's HTML parser.
 		$html = preg_replace( '/^\xEF\xBB\xBF/', '', $html ) ?? $html;
+		$html = $this->extractInlineSvgs( $html );
 		$dom->loadHTML( '<?xml encoding="UTF-8">' . $html, LIBXML_NONET | LIBXML_COMPACT | LIBXML_PARSEHUGE );
 		foreach ( iterator_to_array( $dom->childNodes ) as $node ) {
 			if ( $node instanceof \DOMProcessingInstruction ) {
@@ -206,6 +211,82 @@ final class HtmlRenderer {
 		libxml_clear_errors();
 		libxml_use_internal_errors( $prev );
 		return $dom;
+	}
+
+	/**
+	 * The HTML parser lowercases names (viewBox, linearGradient) and does
+	 * not know SVG's XML rules, so each outermost inline <svg> is cut out
+	 * here and replaced with an empty placeholder that keeps its
+	 * attributes for CSS. The markup is parsed later as XML.
+	 */
+	private function extractInlineSvgs( string $html ) : string {
+		if ( false === stripos( $html, '<svg' ) ) {
+			return $html;
+		}
+		$out = '';
+		$pos = 0;
+		$len = strlen( $html );
+		while ( $pos < $len ) {
+			if ( ! preg_match( '/<!--|<(script|style|textarea)\b|<svg(?=[\s>\/])/i', $html, $m, PREG_OFFSET_CAPTURE, $pos ) ) {
+				break;
+			}
+			$at = $m[0][1];
+			$out .= substr( $html, $pos, $at - $pos );
+			if ( '<!--' === $m[0][0] || isset( $m[1] ) && '' !== $m[1][0] ) {
+				// Copy comments and raw-text elements untouched.
+				$close = '<!--' === $m[0][0] ? '-->' : '</' . $m[1][0];
+				$end = stripos( $html, $close, $at + strlen( $m[0][0] ) );
+				$end = false === $end ? $len : $end + strlen( $close );
+				$out .= substr( $html, $at, $end - $at );
+				$pos = $end;
+				continue;
+			}
+			$end = $this->svgEnd( $html, $at );
+			if ( null === $end ) {
+				$out .= substr( $html, $at );
+				$pos = $len;
+				break;
+			}
+			$markup = substr( $html, $at, $end - $at );
+			$id = (string) count( $this->inlineSvgs );
+			$this->inlineSvgs[$id] = self::svgNamespaces( $markup );
+			preg_match( '/^<svg\b((?:[^>"\']|"[^"]*"|\'[^\']*\')*?)\/?>/i', $markup, $open );
+			$out .= '<svg data-phppdf-svg="' . $id . '"' . rtrim( $open[1] ?? '' ) . '></svg>';
+			$pos = $end;
+		}
+		return $out . substr( $html, $pos );
+	}
+
+	/** Offset just past the element that starts with the <svg at $start. */
+	private function svgEnd( string $html, int $start ) : ?int {
+		$depth = 0;
+		$offset = $start;
+		while ( preg_match( '/<(\/?)svg\b(?:[^>"\']|"[^"]*"|\'[^\']*\')*?(\/?)>/i', $html, $m, PREG_OFFSET_CAPTURE, $offset ) ) {
+			$offset = $m[0][1] + strlen( $m[0][0] );
+			if ( '/' === $m[1][0] ) {
+				$depth--;
+			} elseif ( '/' !== $m[2][0] ) {
+				$depth++;
+			}
+			if ( $depth <= 0 ) {
+				return $offset;
+			}
+		}
+		return null;
+	}
+
+	/** Declare the SVG and XLink namespaces that inline SVG may omit. */
+	private static function svgNamespaces( string $markup ) : string {
+		preg_match( '/^<svg\b(?:[^>"\']|"[^"]*"|\'[^\']*\')*>/i', $markup, $m );
+		$open = $m[0] ?? '';
+		$add = '';
+		if ( ! preg_match( '/\sxmlns\s*=/', $open ) ) {
+			$add .= ' xmlns="http://www.w3.org/2000/svg"';
+		}
+		if ( str_contains( $markup, 'xlink:' ) && ! str_contains( $open, 'xmlns:xlink' ) ) {
+			$add .= ' xmlns:xlink="http://www.w3.org/1999/xlink"';
+		}
+		return '' === $add ? $markup : '<svg' . $add . substr( $markup, 4 );
 	}
 
 	private function rootElement( \DOMDocument $dom ) : \DOMElement {
@@ -499,25 +580,53 @@ final class HtmlRenderer {
 	// Resource loading
 	// ------------------------------------------------------------------
 
-	/** @return \Closure(string): ?Image */
+	/** @return \Closure(string): (Image|SvgImage|null) */
 	private function loader() : \Closure {
-		return function ( string $src ) : ?Image {
+		return function ( string $src ) : Image|SvgImage|null {
 			$src = trim( $src );
 			if ( array_key_exists( $src, $this->images ) ) {
 				return $this->images[$src];
 			}
 			$img = null;
 			try {
-				if ( str_starts_with( $src, 'data:' ) ) {
-					$img = Image::fromDataUri( $src );
+				if ( str_starts_with( $src, BoxBuilder::INLINE_SVG ) ) {
+					$markup = $this->inlineSvgs[substr( $src, strlen( BoxBuilder::INLINE_SVG ) )] ?? null;
+					$img = null !== $markup ? SvgImage::fromString( $markup, $this->svgResourceLoader( '' ) ) : null;
 				} else {
 					$data = $this->fetchBinary( $src );
-					$img = null !== $data ? Image::fromString( $data ) : null;
+					if ( null !== $data ) {
+						$img = SvgImage::isSvg( $data )
+							? SvgImage::fromString( $data, $this->svgResourceLoader( $src ) )
+							: Image::fromString( $data );
+					}
 				}
 			} catch ( PdfException ) {
 				$img = null;
 			}
 			return $this->images[$src] = $img;
+		};
+	}
+
+	/**
+	 * Loader for resources an SVG references. Relative references resolve
+	 * against the SVG's own location; every load goes through
+	 * fetchBinary(), so the renderer's file and network rules apply.
+	 *
+	 * @return \Closure(string): ?string
+	 */
+	private function svgResourceLoader( string $svgUrl ) : \Closure {
+		$dir = '';
+		if ( '' !== $svgUrl && ! str_starts_with( $svgUrl, 'data:' ) ) {
+			$path = explode( '?', explode( '#', $svgUrl )[0] )[0];
+			$slash = strrpos( $path, '/' );
+			$dir = false === $slash ? '' : substr( $path, 0, $slash + 1 );
+		}
+		return function ( string $href ) use ( $dir ) : ?string {
+			$href = trim( $href );
+			if ( '' !== $dir && ! preg_match( '#^([a-z][a-z0-9+.-]*:|/)#i', $href ) ) {
+				$href = $dir . $href;
+			}
+			return $this->fetchBinary( $href );
 		};
 	}
 

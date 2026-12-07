@@ -6,6 +6,7 @@ namespace Callismart\PhpPdf\Html\Layout;
 
 use Callismart\PhpPdf\Html\Css\ComputedStyle;
 use Callismart\PhpPdf\Image\Image;
+use Callismart\PhpPdf\Svg\SvgImage;
 
 /**
  * A box in the layout tree. Geometry is in points in "flow" coordinates:
@@ -30,7 +31,7 @@ final class Box {
 	/** @var list<LineBox> */
 	public array $lines = [];
 
-	public ?Image $image = null;
+	public Image|SvgImage|null $image = null;
 	public bool $inline = false;
 	public bool $anonymous = false;
 	public bool $listItem = false;

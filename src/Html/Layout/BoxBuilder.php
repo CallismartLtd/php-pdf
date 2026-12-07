@@ -11,6 +11,7 @@ use Callismart\PhpPdf\Html\Css\CssParser;
 use Callismart\PhpPdf\Html\Css\StyleResolver;
 use Callismart\PhpPdf\Html\Css\Value;
 use Callismart\PhpPdf\Image\Image;
+use Callismart\PhpPdf\Svg\SvgImage;
 
 /**
  * Builds the box tree from the DOM and computed styles: generates
@@ -34,8 +35,11 @@ final class BoxBuilder {
 
 	public readonly Counters $counters;
 
+	/** Image-loader key prefix for an inline <svg> extracted before parsing. */
+	public const INLINE_SVG = 'phppdf-inline-svg:';
+
 	/**
-	 * @param \Closure(string): ?Image $imageLoader
+	 * @param \Closure(string): (Image|SvgImage|null) $imageLoader
 	 */
 	public function __construct(
 		private readonly StyleResolver $resolver,
@@ -85,6 +89,9 @@ final class BoxBuilder {
 		$tag = strtolower( $el->nodeName );
 		if ( 'img' === $tag || 'image' === $tag ) {
 			return $this->buildImage( $el, $style );
+		}
+		if ( 'svg' === $tag && $el->hasAttribute( 'data-phppdf-svg' ) ) {
+			return $this->buildImage( $el, $style, self::INLINE_SVG . $el->getAttribute( 'data-phppdf-svg' ) );
 		}
 		if ( in_array( $tag, ['svg', 'video', 'iframe', 'canvas', 'object', 'embed', 'audio'], true ) ) {
 			return null;
@@ -663,8 +670,8 @@ final class BoxBuilder {
 	// Replaced elements & form controls
 	// ------------------------------------------------------------------
 
-	private function buildImage( \DOMElement $el, ComputedStyle $style ) : ?Box {
-		$src = trim( $el->getAttribute( 'src' ) );
+	private function buildImage( \DOMElement $el, ComputedStyle $style, ?string $src = null ) : ?Box {
+		$src ??= trim( $el->getAttribute( 'src' ) );
 		if ( '' === $src && $el->hasAttribute( 'srcset' ) ) {
 			$src = trim( explode( ' ', trim( explode( ',', $el->getAttribute( 'srcset' ) )[0] ) )[0] );
 		}

@@ -8,6 +8,8 @@ beyond common PHP extensions. It has two ways in:
 - **An HTML + CSS renderer** with a real cascade, custom properties, flexbox,
   grid, tables that paginate, `@page` rules with margin boxes, and
   `@font-face`.
+- **SVG as vectors**, on a page, in `<img>`, as a CSS background or inline
+  `<svg>`, so logos and charts stay sharp at any zoom.
 
 Both write the same PDF, so you can mix them: draw a letterhead with the
 fluent API and flow an HTML body underneath it.
@@ -181,6 +183,7 @@ $page->image( 'photo.jpg', 10, 10, 80 );                 // height from aspect r
 $page->image( 'logo.png', 10, 10, null, 15 );            // width from aspect ratio
 $page->image( 'chart.png', 10, 10, 80, 40, fit: true );  // contain within box, centred
 $page->image( 'data:image/png;base64,...', 10, 10, 20 );
+$page->image( 'chart.svg', 10, 60, 120 );                // SVG, drawn as vectors
 ```
 
 ### HTML inside a fluent page
@@ -400,6 +403,7 @@ table is applied automatically.
 | JPEG (RGB, greyscale, CMYK) | embedded as-is (DCTDecode) with no recompression |
 | PNG (all colour types, 8/16-bit, palette, alpha, tRNS) | decoded natively; alpha becomes a soft mask |
 | GIF, BMP, WebP, interlaced PNG | converted through GD (when installed) |
+| SVG | drawn as vector graphics, see [SVG](#svg) |
 
 Images used more than once, whether on many pages or in many `<img>` tags,
 are embedded only once. Load an image explicitly to reuse it or to read its
@@ -416,6 +420,59 @@ and `object-position`. CSS `background-image` supports `url()`,
 `linear-gradient()`, `radial-gradient()` and multiple layers with
 `background-size`, `background-position` and `background-repeat`. A missing
 image renders its `alt` text.
+
+### SVG
+
+SVG is never rasterised. It becomes PDF paths, text and shadings, so it
+stays sharp and text stays selectable. It works everywhere images do:
+
+```php
+$page->image( 'logo.svg', 10, 10, 40 );                   // file
+$page->image( '<svg viewBox="0 0 10 10">…</svg>', 10, 10, 40 ); // markup
+$svg = $doc->loadImage( 'chart.svg' );                     // SvgImage
+$svg->width; $svg->height;                                 // intrinsic size in px
+```
+
+```html
+<img src="chart.svg" style="width: 100%">
+<div style="background: url(pattern.svg) 0 0 / 20px repeat"></div>
+<h2>Status <svg class="icon" viewBox="0 0 24 24"><path d="…"/></svg></h2>
+```
+
+Inline `<svg>` is a real part of the page: it is sized and styled by the
+HTML's CSS (`width`, `vertical-align` and so on), and it inherits `color`,
+the font and the SVG paint properties (`fill`, `stroke`, …), so
+`fill: currentColor` icons pick up the text colour. An SVG loaded through
+`<img>` or `background` is self-contained, as in browsers.
+
+Supported:
+
+- shapes (`rect` with rounded corners, `circle`, `ellipse`, `line`,
+  `polyline`, `polygon`) and the full `path` syntax, arcs included;
+- `g`, nested `svg`, `defs`, `symbol`, `use`, `switch`, `a`;
+- `viewBox` and every `preserveAspectRatio` mode;
+- styling through presentation attributes, `style` attributes and `<style>`
+  sheets with selectors and `!important`;
+- fill and stroke with opacity, `fill-rule`, dashes, caps, joins and miter
+  limits;
+- linear and radial gradients with `href` inheritance, `gradientUnits`,
+  `gradientTransform` and focal points (`spreadMethod` is treated as `pad`);
+- `clipPath` in user space or `objectBoundingBox` units;
+- `opacity` on any element, and all `transform` functions;
+- `text` and `tspan` with `text-anchor`, `dominant-baseline`, `dx`/`dy`
+  and font fallback;
+- `image` with PNG, JPEG or nested SVG, from `data:` URIs or files.
+
+Not supported: `mask`, `pattern`, `marker`, `filter`, `textPath`,
+`foreignObject`, animation and scripts. Those elements are skipped and the
+rest of the drawing still renders. Gradient stop opacity is ignored, and a
+gradient on a stroke uses its first stop colour.
+
+External references follow the same rules as the rest of the document. A
+file loaded with `$page->image()` may reference images only from its own
+directory. In HTML, references go through the renderer's `basePath` and
+`allowPath()` roots. External entities and network access are disabled in
+the XML parser.
 
 ---
 
@@ -561,7 +618,8 @@ is **locked down by default**:
   don't escape. `data:` URIs always work.
 - Stream wrappers such as `php://`, `phar://` and `ftp://` are never
   followed. `file://` URLs go through the same path check as plain paths.
-- Scripts, forms and external entities are not executed or resolved.
+- Scripts, forms and external entities are not executed or resolved. This
+  includes SVG, whose own references follow the same roots.
 
 ```php
 HtmlOptions::create()
@@ -654,8 +712,8 @@ These are the honest gaps, so you can decide before you build on it:
   scripts that need OpenType GSUB/GPOS shaping or bidi reordering will not
   render correctly. Latin, Cyrillic, Greek and CJK work. Ligatures are not
   applied.
-- **No SVG**, neither in `<img>` nor inline `<svg>`. Rasterise it to PNG
-  first.
+- **SVG** covers static drawings, not `mask`, `pattern`, `marker`, `filter`
+  or `textPath` (see [SVG](#svg)).
 - **No WOFF/WOFF2 fonts.** Use the TTF/OTF originals.
 - **Not yet supported in CSS:** multi-column layout (`column-count`), 3D
   transforms, named pages (`page: chapter`), page-based counters in margin
@@ -704,6 +762,7 @@ src/
 ├── Font/                         Core-14 metrics, TrueType parser, subsetter, font matching
 ├── Image/                        JPEG/PNG decoding, alpha masks, GD conversion
 ├── Graphics/                     Canvas (content stream builder), gradients, resources
+├── Svg/                          SVG parser and renderer (paths, styles, gradients, clipping)
 └── Html/
     ├── HtmlRenderer.php          Entry point: parse, cascade, layout, paint, paginate
     ├── HtmlOptions.php
