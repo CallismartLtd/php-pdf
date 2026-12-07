@@ -44,11 +44,12 @@ Document::create( 'A4' )
 9. [Headers, footers and page numbers](#headers-footers-and-page-numbers)
 10. [Metadata](#metadata)
 11. [Bookmarks and links](#bookmarks-and-links)
-12. [Output](#output)
-13. [Security](#security)
-14. [CSS support reference](#css-support-reference)
-15. [Limitations](#limitations)
-16. [Development](#development)
+12. [Passwords and permissions](#passwords-and-permissions)
+13. [Output](#output)
+14. [Security](#security)
+15. [CSS support reference](#css-support-reference)
+16. [Limitations](#limitations)
+17. [Development](#development)
 
 ---
 
@@ -65,6 +66,8 @@ composer require callismart/php-pdf
 | `ext-zlib` | stream compression, PNG decoding |
 | `ext-dom` | HTML parsing |
 | `ext-gd` *(optional)* | GIF, BMP, WebP and interlaced PNG images |
+| `ext-openssl` *(optional)* | password protection (`encrypt()`) |
+| `ext-brotli` *(optional)* | faster WOFF2 fonts (a pure-PHP decoder is built in) |
 | `ext-curl` or `allow_url_fopen` *(optional)* | remote resources, only when you enable them |
 
 Runnable examples are in [`examples/`](examples). Each one writes its PDF
@@ -75,6 +78,9 @@ php examples/01-fluent-api.php          # shapes, text, gradients, links
 php examples/02-html-invoice.php        # multi-page HTML invoice
 php examples/03-custom-fonts.php        # TrueType fonts, Unicode, fallback
 php examples/04-watermarks-metadata.php # watermarks and rich metadata
+php examples/05-svg.php                 # SVG on pages, in <img>, backgrounds, inline
+php examples/06-barcodes.php            # QR codes, Code 128/39, EAN/UPC
+php examples/07-encryption.php          # passwords and permissions
 ```
 
 ---
@@ -652,6 +658,63 @@ In HTML:
 
 ---
 
+## Passwords and permissions
+
+```php
+$doc->encrypt( 'open-sesame' );                          // a password is needed to open it
+$doc->encrypt( '', 'admin-secret', ['print', 'copy'] );  // anyone can open it; printing and copying only
+$doc->encrypt( 'reader', 'admin', [] );                  // view only
+```
+
+The arguments are:
+1. **User password**, needed to open the document. Leave it empty to let
+   anyone open the file, and use only permissions.
+2. **Owner password**, which grants full access whatever the permissions.
+   If you leave it out, a random one is generated, so nobody can lift the
+   restrictions.
+3. **Allowed actions**. The default is all of them.
+
+| Permission | Allows |
+|---|---|
+| `print` | printing at full quality |
+| `print-low` | low-resolution printing only |
+| `copy` | copying or extracting text and images |
+| `modify` | changing the document |
+| `annotate` | adding comments and filling in forms |
+| `fill-forms` | filling in existing form fields |
+| `assemble` | inserting, rotating or deleting pages, and adding bookmarks |
+| `accessibility` | text extraction for screen readers (kept by `allow()` unless denied) |
+
+For more control, pass an `Encryption` object:
+
+```php
+use Callismart\PhpPdf\Security\Encryption;
+
+$doc->encrypt(
+	Encryption::aes256( 'reader' )   // or ::aes128() for older readers
+		->ownerPassword( 'admin' )
+		->deny( 'modify', 'copy' )   // allow everything else
+		->encryptMetadata( false )   // keep XMP readable by search tools
+);
+```
+
+| Method | Algorithm | Opens in |
+|---|---|---|
+| `aes256()` (default) | AES-256, revision 6 (PDF 2.0) | Acrobat/Reader X+, Chrome, Edge, Firefox, macOS/iOS Preview, poppler, pdf.js, qpdf |
+| `aes128()` | AES-128, revision 4 (PDF 1.6) | the above, plus Acrobat 7–9 and other older readers |
+
+Every string and stream is encrypted, so text, links, metadata, fonts and
+images can't be read without the key. Each `output()` uses fresh random
+keys. RC4, which is broken, is not offered. This needs the `openssl`
+extension.
+
+Permissions are enforced by the reader application. They are not
+cryptographic: anyone who can open the file can, with the right tools,
+ignore them. A user password is real protection. Choose a strong one if the
+content matters.
+
+---
+
 ## Output
 
 ```php
@@ -795,8 +858,7 @@ These are the honest gaps, so you can decide before you build on it:
   (`grid-template-areas`) and dense auto-placement do not.
 - **Tables:** while a single row is split across pages, the header is not
   repeated on the pages it continues onto.
-- **No encryption, digital signatures, forms (AcroForm) or PDF/A output**
-  yet. The writer is designed to allow them later.
+- **No digital signatures, forms (AcroForm) or PDF/A output** yet.
 
 ---
 
@@ -834,6 +896,7 @@ src/
 ├── Image/                        JPEG/PNG decoding, alpha masks, GD conversion
 ├── Graphics/                     Canvas (content stream builder), gradients, resources
 ├── Svg/                          SVG parser and renderer (paths, styles, gradients, clipping)
+├── Security/                     Encryption: AES-256 (R6) and AES-128 (R4), permissions
 ├── Barcode/                      QR encoder (Reed-Solomon, masking), Code 128/39, EAN/UPC
 └── Html/
     ├── HtmlRenderer.php          Entry point: parse, cascade, layout, paint, paginate

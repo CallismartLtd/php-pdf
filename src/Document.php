@@ -13,6 +13,7 @@ use Callismart\PhpPdf\Html\HtmlOptions;
 use Callismart\PhpPdf\Html\HtmlRenderer;
 use Callismart\PhpPdf\Image\Image;
 use Callismart\PhpPdf\Svg\SvgImage;
+use Callismart\PhpPdf\Security\Encryption;
 use Callismart\PhpPdf\Writer\ObjectStore;
 use Callismart\PhpPdf\Writer\PdfName;
 use Callismart\PhpPdf\Writer\PdfReference;
@@ -50,6 +51,7 @@ final class Document {
 	/** @var array<string,Image> */
 	private array $imageCache = [];
 	private bool $compress = true;
+	private ?Encryption $encryption = null;
 	private ?string $pageLayout = null;
 	private ?string $pageMode = null;
 	/** @var array<string,mixed> */
@@ -114,6 +116,33 @@ final class Document {
 	/** @param array{float,float,float,float} $margins in points */
 	public function setMarginsPt( array $margins ) : self {
 		$this->margins = $margins;
+		return $this;
+	}
+
+	/**
+	 * Protect the document with passwords and permissions.
+	 *
+	 *     $doc->encrypt( 'open-me' );                                 // password to open
+	 *     $doc->encrypt( '', 'admin', ['print', 'copy'] );            // anyone opens; only print and copy
+	 *     $doc->encrypt( Encryption::aes128( 'x' )->deny( 'modify' ) ); // full control
+	 *
+	 * @param string|Encryption $userPassword password to open (empty: none), or a configured Encryption
+	 * @param string|null $ownerPassword password for full access (default: random, so permissions hold)
+	 * @param list<string>|null $permissions allowed actions (default: all), see Encryption::PERMISSIONS
+	 */
+	public function encrypt( string|Encryption $userPassword = '', ?string $ownerPassword = null, ?array $permissions = null ) : self {
+		if ( $userPassword instanceof Encryption ) {
+			$this->encryption = $userPassword;
+			return $this;
+		}
+		$enc = Encryption::aes256( $userPassword );
+		if ( null !== $ownerPassword ) {
+			$enc->ownerPassword( $ownerPassword );
+		}
+		if ( null !== $permissions ) {
+			$enc->allow( ...$permissions );
+		}
+		$this->encryption = $enc;
 		return $this;
 	}
 
@@ -511,7 +540,7 @@ final class Document {
 
 		$catalog = ['Type' => 'Catalog', 'Pages' => $pagesRef];
 		$xmp = $this->metadata->xmp();
-		$catalog['Metadata'] = $store->addStream( $xmp, ['Type' => 'Metadata', 'Subtype' => 'XML'], compress: false );
+		$catalog['Metadata'] = $metadataRef = $store->addStream( $xmp, ['Type' => 'Metadata', 'Subtype' => 'XML'], compress: false );
 		if ( null !== $this->metadata->language() ) {
 			$catalog['Lang'] = PdfString::text( $this->metadata->language() );
 		}
@@ -537,11 +566,26 @@ final class Document {
 			}
 			$catalog['Names'] = ['Dests' => $store->add( ['Names' => $names] )];
 		}
+		if ( 6 === $this->encryption?->revision() ) {
+			// AES-256 is PDF 2.0; in a 1.7 file it is Adobe extension level 8
+			$catalog['Extensions'] = ['ADBE' => ['BaseVersion' => new PdfName( '1.7' ), 'ExtensionLevel' => 8]];
+		}
 		$store->add( $catalog, $catalogRef );
 		$info = $store->add( $this->metadata->infoDictionary() );
 
-		$id = PdfString::binary( md5( $this->metadata->documentId(), true ) );
-		return $store->output( $catalogRef, $info, ['ID' => [$id, $id]] );
+		$idBytes = md5( $this->metadata->documentId(), true );
+		$id = PdfString::binary( $idBytes );
+		$trailer = ['ID' => [$id, $id]];
+		if ( null !== $this->encryption ) {
+			$encryptRef = $store->add( $this->encryption->dictionary( $idBytes ) );
+			$plain = [$encryptRef->id];
+			if ( ! $this->encryption->metadataEncrypted() ) {
+				$plain[] = $metadataRef->id;
+			}
+			$store->encryptWith( $this->encryption, $plain );
+			$trailer['Encrypt'] = $encryptRef;
+		}
+		return $store->output( $catalogRef, $info, $trailer );
 	}
 
 	/** @param array<int,PdfReference> $pageRefs */
