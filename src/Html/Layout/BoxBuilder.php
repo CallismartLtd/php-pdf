@@ -11,6 +11,7 @@ use Callismart\PhpPdf\Html\Css\CssParser;
 use Callismart\PhpPdf\Html\Css\StyleResolver;
 use Callismart\PhpPdf\Html\Css\Value;
 use Callismart\PhpPdf\Image\Image;
+use Callismart\PhpPdf\Svg\SvgImage;
 
 /**
  * Builds the box tree from the DOM and computed styles: generates
@@ -32,8 +33,13 @@ final class BoxBuilder {
 	/** @var list<Box> */
 	public array $runningElements = [];
 
+	public readonly Counters $counters;
+
+	/** Image-loader key prefix for an inline <svg> extracted before parsing. */
+	public const INLINE_SVG = 'phppdf-inline-svg:';
+
 	/**
-	 * @param \Closure(string): ?Image $imageLoader
+	 * @param \Closure(string): (Image|SvgImage|null) $imageLoader
 	 */
 	public function __construct(
 		private readonly StyleResolver $resolver,
@@ -41,6 +47,7 @@ final class BoxBuilder {
 		private readonly \Closure $imageLoader,
 	) {
 		$this->faces = new \WeakMap();
+		$this->counters = new Counters();
 	}
 
 	public function face( ComputedStyle $style ) : FontFace {
@@ -58,19 +65,33 @@ final class BoxBuilder {
 		$style = $this->resolver->compute( $html, null, null, [] );
 		$root = new Box( Box::BLOCK, $style, $html );
 		$this->applyCommon( $root, $html, $style );
+		$this->counters->enter( $style );
 		$this->buildContainer( $root, $html, $style );
+		$this->counters->leave();
 		return $root;
 	}
 
 	/** Build a box for an element; null if it generates none. */
 	public function buildElement( \DOMElement $el, ComputedStyle $style ) : ?Box {
+		if ( 'none' === $style->display() ) {
+			return null; // display: none elements do not touch counters
+		}
+		$this->counters->enter( $style );
+		try {
+			return $this->buildElementBox( $el, $style );
+		} finally {
+			$this->counters->leave();
+		}
+	}
+
+	private function buildElementBox( \DOMElement $el, ComputedStyle $style ) : ?Box {
 		$display = $style->display();
 		$tag = strtolower( $el->nodeName );
-		if ( 'none' === $display ) {
-			return null;
-		}
 		if ( 'img' === $tag || 'image' === $tag ) {
 			return $this->buildImage( $el, $style );
+		}
+		if ( 'svg' === $tag && $el->hasAttribute( 'data-phppdf-svg' ) ) {
+			return $this->buildImage( $el, $style, self::INLINE_SVG . $el->getAttribute( 'data-phppdf-svg' ) );
 		}
 		if ( in_array( $tag, ['svg', 'video', 'iframe', 'canvas', 'object', 'embed', 'audio'], true ) ) {
 			return null;
@@ -215,10 +236,15 @@ final class BoxBuilder {
 			$outOfFlow = in_array( $pos, ['absolute', 'fixed'], true ) || str_starts_with( $pos, 'running(' );
 			$floated = ! in_array( strtolower( $cs->get( 'float' ) ), ['none', ''], true );
 			if ( 'contents' === $display ) {
+				$this->counters->enter( $cs );
+				$this->pseudo( $acc, $node, $cs, 'before', $spans );
 				$this->walk( $acc, $node, $cs, $spans );
+				$this->pseudo( $acc, $node, $cs, 'after', $spans );
+				$this->counters->leave();
 				continue;
 			}
 			if ( $outOfFlow || $floated || in_array( $display, self::BLOCK_DISPLAYS, true ) ) {
+				$countersBefore = $this->counters->snapshot();
 				$child = $this->buildElement( $node, $cs );
 				if ( null === $child ) {
 					continue;
@@ -238,7 +264,11 @@ final class BoxBuilder {
 					if ( 'inside' === strtolower( $cs->get( 'list-style-position' ) ) && Box::BLOCK === $child->kind ) {
 						$child->children = [];
 						$child->atoms = null;
+						// replay counters so the rebuild sees the same values
+						$this->counters->restore( $countersBefore );
+						$this->counters->enter( $cs );
 						$this->buildContainer( $child, $node, $cs );
+						$this->counters->leave();
 					}
 				}
 				if ( $floated || $outOfFlow ) {
@@ -261,9 +291,11 @@ final class BoxBuilder {
 					$acc->atoms[] = $open;
 				}
 				$inner = [...$spans, $span];
+				$this->counters->enter( $cs );
 				$this->pseudo( $acc, $node, $cs, 'before', $inner );
 				$this->walk( $acc, $node, $cs, $inner );
 				$this->pseudo( $acc, $node, $cs, 'after', $inner );
+				$this->counters->leave();
 				if ( $span->endWidth() > 0 ) {
 					$close = new InlineAtom( InlineAtom::CLOSE, $cs );
 					$close->span = $span;
@@ -320,6 +352,7 @@ final class BoxBuilder {
 		if ( '' === $content || in_array( strtolower( $content ), ['none', 'normal'], true ) || 'none' === $ps->display() ) {
 			return;
 		}
+		$this->counters->applyPseudo( $ps );
 		$text = $this->contentText( $content, $el );
 		if ( '' === $text ) {
 			return;
@@ -375,6 +408,12 @@ final class BoxBuilder {
 				$out .= $el?->getAttribute( $m[1] ) ?? '';
 			} elseif ( preg_match( '/^counter\(\s*(page|pages)\s*(?:,\s*([\w-]+))?\)$/i', $tok, $m ) ) {
 				$out .= '{{' . strtolower( $m[1] ) . ( isset( $m[2] ) ? ':' . strtolower( $m[2] ) : '' ) . '}}';
+			} elseif ( preg_match( '/^counter\(\s*([\w-]+)\s*(?:,\s*([\w-]+))?\s*\)$/i', $tok, $m ) ) {
+				$out .= Counters::format( $this->counters->value( $m[1] ), $m[2] ?? 'decimal' );
+			} elseif ( preg_match( '/^counters\(\s*([\w-]+)\s*,\s*("(?:[^"\\\\]|\\\\.)*"|\'(?:[^\'\\\\]|\\\\.)*\')\s*(?:,\s*([\w-]+))?\s*\)$/i', $tok, $m ) ) {
+				$style = $m[3] ?? 'decimal';
+				$parts = array_map( static fn ( int $v ) : string => Counters::format( $v, $style ), $this->counters->values( $m[1] ) );
+				$out .= implode( Value::unquote( $m[2] ), $parts );
 			} elseif ( 'open-quote' === $lt ) {
 				$out .= "\u{201C}";
 			} elseif ( 'close-quote' === $lt ) {
@@ -631,8 +670,8 @@ final class BoxBuilder {
 	// Replaced elements & form controls
 	// ------------------------------------------------------------------
 
-	private function buildImage( \DOMElement $el, ComputedStyle $style ) : ?Box {
-		$src = trim( $el->getAttribute( 'src' ) );
+	private function buildImage( \DOMElement $el, ComputedStyle $style, ?string $src = null ) : ?Box {
+		$src ??= trim( $el->getAttribute( 'src' ) );
 		if ( '' === $src && $el->hasAttribute( 'srcset' ) ) {
 			$src = trim( explode( ' ', trim( explode( ',', $el->getAttribute( 'srcset' ) )[0] ) )[0] );
 		}

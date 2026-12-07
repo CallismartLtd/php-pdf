@@ -142,6 +142,11 @@ final class Canvas {
 		return $this;
 	}
 
+	public function miterLimit( float $limit ) : self {
+		$this->ops .= self::n( max( 1.0, $limit ) ) . " M\n";
+		return $this;
+	}
+
 	/** @param list<float> $pattern empty for solid lines */
 	public function dash( array $pattern = [], float $phase = 0 ) : self {
 		$this->ops .= '[' . implode( ' ', array_map( self::n( ... ), $pattern ) ) . '] ' . self::n( $phase ) . " d\n";
@@ -152,6 +157,16 @@ final class Canvas {
 	public function transform( float $a, float $b, float $c, float $d, float $e, float $f ) : self {
 		$this->ops .= implode( ' ', array_map( self::n( ... ), [$a, $b, $c, $d, $e, $f] ) ) . " cm\n";
 		return $this;
+	}
+
+	/**
+	 * Concatenate a matrix given in this canvas's top-left coordinates
+	 * (y down), as CSS and SVG express them: x' = a·x + c·y + e,
+	 * y' = b·x + d·y + f.
+	 */
+	public function transformTopLeft( float $a, float $b, float $c, float $d, float $e, float $f ) : self {
+		$h = $this->pageHeight;
+		return $this->transform( $a, -$b, -$c, $d, $c * $h + $e, $h - $d * $h - $f );
 	}
 
 	/** Rotate counter-clockwise by $degrees around the point (x, y). */
@@ -383,5 +398,24 @@ final class Canvas {
 		$this->setAlpha( $this->groupAlpha, $this->strokeAlpha );
 		$this->ops .= "/{$name} sh\n";
 		return $this->restore();
+	}
+
+	/**
+	 * Paint a gradient over the current clipping area with its geometry
+	 * given in this canvas's top-left coordinates (after any transform):
+	 * [x1, y1, x2, y2] for linear gradients, [fx, fy, fr, cx, cy, r] for
+	 * radial ones, where the f-circle is where the gradient starts.
+	 *
+	 * @param list<float> $coords
+	 */
+	public function shade( Gradient $g, array $coords ) : self {
+		$c = array_map( 'floatval', $coords );
+		$pdf = 'linear' === $g->type
+			? [$c[0], $this->y( $c[1] ), $c[2], $this->y( $c[3] )]
+			: [$c[0], $this->y( $c[1] ), max( 0.0, $c[2] ), $c[3], $this->y( $c[4] ), max( 0.0, $c[5] )];
+		$name = $this->use( $this->resources->shading( $g->shading( $pdf ) ) );
+		$this->setAlpha( $this->groupAlpha, $this->strokeAlpha );
+		$this->ops .= "/{$name} sh\n";
+		return $this;
 	}
 }

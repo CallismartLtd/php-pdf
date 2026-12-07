@@ -23,6 +23,10 @@ final class ComputedStyle {
 		'widows' => true, 'word-break' => true, 'overflow-wrap' => true, 'hyphens' => true,
 		'text-align-last' => true, 'quotes' => true, 'caption-side' => true, 'empty-cells' => true,
 		'tab-size' => true, 'font-feature-settings' => true, 'text-shadow' => true,
+		// SVG paint properties, inherited into inline <svg>
+		'fill' => true, 'fill-opacity' => true, 'fill-rule' => true, 'stroke' => true, 'stroke-width' => true,
+		'stroke-opacity' => true, 'stroke-linecap' => true, 'stroke-linejoin' => true, 'stroke-dasharray' => true,
+		'stroke-dashoffset' => true, 'stroke-miterlimit' => true, 'text-anchor' => true,
 	];
 
 	public const INITIAL = [

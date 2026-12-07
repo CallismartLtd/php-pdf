@@ -105,4 +105,41 @@ final class CssTest extends TestCase {
 		$this->assertEqualsWithDelta( 22.5, $sp->lineHeight(), 0.01 );
 		$this->assertEqualsWithDelta( 15.0, $sp->length( 'margin-top' ), 0.01 );
 	}
+
+	/** @param array{float,float,float,float,float,float} $m @return array{float,float} */
+	private static function apply( array $m, float $x, float $y ) : array {
+		return [round( $m[0] * $x + $m[2] * $y + $m[4], 6 ), round( $m[1] * $x + $m[3] * $y + $m[5], 6 )];
+	}
+
+	public function testTransformMatrices() : void {
+		$style = static function ( string $transform, string $origin = '' ) : \Callismart\PhpPdf\Html\Css\ComputedStyle {
+			$props = ['transform' => $transform];
+			if ( '' !== $origin ) {
+				$props['transform-origin'] = $origin;
+			}
+			return new \Callismart\PhpPdf\Html\Css\ComputedStyle( $props, 12.0, 12.0 );
+		};
+		$T = \Callismart\PhpPdf\Html\Css\Transform::class;
+		$this->assertNull( $T::matrix( $style( 'none' ), 0, 0, 100, 50 ) );
+		$this->assertNull( $T::matrix( $style( 'rotate(0deg)' ), 0, 0, 100, 50 ) );
+
+		// rotate 90° clockwise (y down) about the centre (50, 25): the top-right corner ends bottom-centre
+		$m = $T::matrix( $style( 'rotate(90deg)' ), 0, 0, 100, 50 );
+		$this->assertSame( [75.0, 75.0], self::apply( $m, 100, 0 ) );
+		$this->assertSame( [50.0, 25.0], self::apply( $m, 50, 25 ) );
+
+		// translate then rotate: the rightmost function applies first (10px = 7.5pt)
+		$m = $T::matrix( $style( 'translate(10px, 0) rotate(90deg)', 'left top' ), 0, 0, 100, 50 );
+		$this->assertSame( [7.5, 0.0], self::apply( $m, 0, 0 ) );
+		$this->assertSame( [7.5, 10.0], self::apply( $m, 10, 0 ) );
+
+		// percentages refer to the box, origin offsets by the box position
+		$m = $T::matrix( $style( 'translateX(50%) scale(2)', '0 0' ), 20, 30, 100, 50 );
+		$this->assertSame( [70.0, 30.0], self::apply( $m, 20, 30 ) );
+		$this->assertSame( [90.0, 30.0], self::apply( $m, 30, 30 ) );
+
+		$this->assertEqualsWithDelta( M_PI / 2, $T::angle( '0.25turn' ), 1e-9 );
+		$this->assertEqualsWithDelta( M_PI, $T::angle( '200grad' ), 1e-9 );
+		$this->assertEqualsWithDelta( 1.0, $T::angle( '1rad' ), 1e-9 );
+	}
 }

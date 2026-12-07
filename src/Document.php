@@ -12,6 +12,7 @@ use Callismart\PhpPdf\Graphics\Resources;
 use Callismart\PhpPdf\Html\HtmlOptions;
 use Callismart\PhpPdf\Html\HtmlRenderer;
 use Callismart\PhpPdf\Image\Image;
+use Callismart\PhpPdf\Svg\SvgImage;
 use Callismart\PhpPdf\Writer\ObjectStore;
 use Callismart\PhpPdf\Writer\PdfName;
 use Callismart\PhpPdf\Writer\PdfReference;
@@ -258,17 +259,37 @@ final class Document {
 	}
 
 	/** Load (and cache) an image from a path, data URI or raw bytes. */
-	public function loadImage( string $source ) : Image {
+	public function loadImage( string $source ) : Image|SvgImage {
 		$key = strlen( $source ) < 4096 ? $source : md5( $source );
 		if ( isset( $this->imageCache[$key] ) ) {
 			return $this->imageCache[$key];
 		}
-		$img = match ( true ) {
-			str_starts_with( $source, 'data:' ) => Image::fromDataUri( $source ),
-			strlen( $source ) < 4096 && is_file( $source ) => Image::fromFile( $source ),
-			default => Image::fromString( $source ),
-		};
+		$isFile = strlen( $source ) < 4096 && ! str_starts_with( $source, 'data:' ) && is_file( $source );
+		if ( str_starts_with( $source, 'data:image/svg+xml' ) ) {
+			$img = SvgImage::fromString( self::dataUriBytes( $source ) );
+		} elseif ( $isFile && SvgImage::isSvg( (string) file_get_contents( $source, false, null, 0, 4096 ) ) ) {
+			$img = SvgImage::fromFile( $source );
+		} elseif ( ! $isFile && ! str_starts_with( $source, 'data:' ) && SvgImage::isSvg( $source ) ) {
+			$img = SvgImage::fromString( $source );
+		} else {
+			$img = match ( true ) {
+				str_starts_with( $source, 'data:' ) => Image::fromDataUri( $source ),
+				$isFile => Image::fromFile( $source ),
+				default => Image::fromString( $source ),
+			};
+		}
 		return $this->imageCache[$key] = $img;
+	}
+
+	private static function dataUriBytes( string $uri ) : string {
+		if ( ! preg_match( '#^data:[^,]*?(;base64)?,(.*)$#s', $uri, $m ) ) {
+			throw new PdfException( 'Invalid data URI' );
+		}
+		$data = '' !== $m[1] ? base64_decode( $m[2], true ) : rawurldecode( $m[2] );
+		if ( false === $data ) {
+			throw new PdfException( 'Invalid data URI' );
+		}
+		return $data;
 	}
 
 	/** @internal */

@@ -16,6 +16,69 @@ trait InlineLayout {
 	 * @return float content height
 	 */
 	private function layoutInline( Box $box, float $x, float $y, float $width ) : float {
+		$breaks = [];
+		$height = $this->layoutLines( $box, $x, $y, $width, $breaks );
+		if ( ! $this->paginating() || count( $box->lines ) < 2 ) {
+			return $height;
+		}
+		// orphans/widows: move lines to the next page until every page
+		// break inside the block leaves enough lines on both sides.
+		$orphans = max( 1, (int) $box->style->get( 'orphans' ) );
+		$widows = max( 1, (int) $box->style->get( 'widows' ) );
+		for ( $attempt = 0; $attempt < 8; $attempt++ ) {
+			$fix = $this->lineBreakFix( $box->lines, $orphans, $widows, $breaks );
+			if ( null === $fix ) {
+				break;
+			}
+			$breaks[$fix] = true;
+			$height = $this->layoutLines( $box, $x, $y, $width, $breaks );
+		}
+		return $height;
+	}
+
+	/**
+	 * Find a line that should start a new page to satisfy orphans and
+	 * widows, or null when the current breaks are fine.
+	 *
+	 * @param list<LineBox> $lines
+	 * @param array<int,true> $breaks lines already forced onto a new page
+	 */
+	private function lineBreakFix( array $lines, int $orphans, int $widows, array $breaks ) : ?int {
+		$n = count( $lines );
+		$segmentStart = 0;
+		for ( $k = 1; $k <= $n; $k++ ) {
+			$pageChange = $k < $n && $this->pageIndex( $lines[$k]->y ) !== $this->pageIndex( $lines[$k - 1]->y );
+			if ( ! $pageChange ) {
+				continue;
+			}
+			$before = $k - $segmentStart;
+			$nextBreak = $n;
+			for ( $j = $k + 1; $j < $n; $j++ ) {
+				if ( $this->pageIndex( $lines[$j]->y ) !== $this->pageIndex( $lines[$j - 1]->y ) ) {
+					$nextBreak = $j;
+					break;
+				}
+			}
+			$after = $nextBreak - $k;
+			if ( $before < $orphans && 0 === $segmentStart && ! isset( $breaks[0] ) && ! $this->isPageTop( $lines[0]->y ) ) {
+				return 0; // too few lines at the bottom: move the whole block
+			}
+			if ( $after < $widows && $nextBreak === $n ) {
+				$move = $k - ( $widows - $after );
+				if ( $move - $segmentStart >= $orphans && ! isset( $breaks[$move] ) ) {
+					return $move;
+				}
+				if ( 0 === $segmentStart && ! isset( $breaks[0] ) && ! $this->isPageTop( $lines[0]->y ) && $n <= $this->pageHeightAt( $lines[$k]->y ) / max( 1.0, $lines[0]->height ) ) {
+					return 0; // the block is too short to split well
+				}
+			}
+			$segmentStart = $k;
+		}
+		return null;
+	}
+
+	/** @param array<int,true> $breaks line indexes that must start a new page */
+	private function layoutLines( Box $box, float $x, float $y, float $width, array $breaks ) : float {
 		$atoms = $box->atoms ?? [];
 		$box->lines = [];
 		$style = $box->style;
@@ -190,7 +253,9 @@ trait InlineLayout {
 				$below = max( $below, $a->descent + $hl - $shift );
 			}
 			$height = $above + $below;
-			$top = $this->fit( $lineTop, $height );
+			$top = isset( $breaks[count( $box->lines )] ) && ! $this->isPageTop( $lineTop )
+				? $this->nextPageStart( $lineTop )
+				: $this->fit( $lineTop, $height );
 			if ( $top !== $lineTop ) {
 				$lineTop = $top;
 				[$lx2, $lw2] = $this->availableAt( $x, $width, $lineTop, $height );

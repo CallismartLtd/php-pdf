@@ -9,6 +9,7 @@ use Callismart\PhpPdf\Graphics\Canvas;
 use Callismart\PhpPdf\Graphics\Gradient;
 use Callismart\PhpPdf\Graphics\TextWrapper;
 use Callismart\PhpPdf\Image\Image;
+use Callismart\PhpPdf\Svg\SvgImage;
 
 /**
  * A page with a fluent drawing API.
@@ -448,9 +449,9 @@ final class Page {
 	 * aspect ratio. With both and $fit = true, the image is scaled to fit
 	 * inside the box and centred.
 	 */
-	public function image( string|Image $source, float $x, float $y, ?float $width = null, ?float $height = null, bool $fit = false ) : self {
-		$img = $source instanceof Image ? $source : $this->document->loadImage( $source );
-		$ratio = $img->height / max( 1, $img->width );
+	public function image( string|Image|SvgImage $source, float $x, float $y, ?float $width = null, ?float $height = null, bool $fit = false ) : self {
+		$img = is_string( $source ) ? $this->document->loadImage( $source ) : $source;
+		$ratio = $img->height / max( 1e-6, $img->width );
 		$xPt = $this->pt( $x );
 		$yPt = $this->pt( $y );
 		if ( null === $width && null === $height ) {
@@ -466,7 +467,7 @@ final class Page {
 			$w = $this->pt( $width );
 			$h = $this->pt( $height );
 			if ( $fit ) {
-				$scale = min( $w / max( 1, $img->width ), $h / max( 1, $img->height ) );
+				$scale = min( $w / max( 1e-6, $img->width ), $h / max( 1e-6, $img->height ) );
 				$nw = $img->width * $scale;
 				$nh = $img->height * $scale;
 				$xPt += ( $w - $nw ) / 2;
@@ -474,7 +475,11 @@ final class Page {
 				[$w, $h] = [$nw, $nh];
 			}
 		}
-		$this->canvas->image( $img, $xPt, $yPt, $w, $h );
+		if ( $img instanceof SvgImage ) {
+			$img->render( $this->canvas, $xPt, $yPt, $w, $h, $this->document->fonts() );
+		} else {
+			$this->canvas->image( $img, $xPt, $yPt, $w, $h );
+		}
 		return $this;
 	}
 

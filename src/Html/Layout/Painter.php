@@ -9,9 +9,11 @@ use Callismart\PhpPdf\Document;
 use Callismart\PhpPdf\Graphics\Canvas;
 use Callismart\PhpPdf\Graphics\Gradient;
 use Callismart\PhpPdf\Html\Css\ComputedStyle;
+use Callismart\PhpPdf\Html\Css\Transform;
 use Callismart\PhpPdf\Html\Css\CssParser;
 use Callismart\PhpPdf\Html\Css\Value;
 use Callismart\PhpPdf\Image\Image;
+use Callismart\PhpPdf\Svg\SvgImage;
 use Callismart\PhpPdf\Page;
 
 /**
@@ -35,7 +37,7 @@ final class Painter {
 	public bool $headingBookmarks = true;
 
 	/**
-	 * @param \Closure(string): ?Image $imageLoader
+	 * @param \Closure(string): (Image|SvgImage|null) $imageLoader
 	 */
 	public function __construct(
 		private readonly Document $doc,
@@ -105,6 +107,10 @@ final class Painter {
 		}
 		$hidden = 'hidden' === strtolower( $s->get( 'visibility' ) );
 		$this->c->save();
+		$matrix = Transform::matrix( $s, $box->x, $box->y, $box->w, $box->h );
+		if ( null !== $matrix ) {
+			$this->c->transformTopLeft( ...$matrix );
+		}
 		if ( $opacity < 1 ) {
 			$this->c->multiplyOpacity( $opacity );
 		}
@@ -570,7 +576,7 @@ final class Painter {
 		}
 	}
 
-	private function paintBackgroundImage( Box $box, Image $img, string $size, string $position, string $repeat ) : void {
+	private function paintBackgroundImage( Box $box, Image|SvgImage $img, string $size, string $position, string $repeat ) : void {
 		$s = $box->style;
 		// Background positioning area: padding box
 		[$px, $py, $pw, $ph] = $this->paddingBox( $box );
@@ -627,9 +633,41 @@ final class Painter {
 				continue;
 			}
 			foreach ( $xs as $x ) {
-				$this->c->image( $img, $x, $y, $w, $h );
+				$this->drawImage( $img, $x, $y, $w, $h );
 			}
 		}
+	}
+
+	private function drawImage( Image|SvgImage $img, float $x, float $y, float $w, float $h, ?Box $inline = null ) : void {
+		if ( $img instanceof SvgImage ) {
+			$this->c->save();
+			$img->render( $this->c, $x, $y, $w, $h, $this->doc->fonts(), null !== $inline ? $this->svgInherit( $inline->style ) : [] );
+			$this->c->restore();
+			return;
+		}
+		$this->c->image( $img, $x, $y, $w, $h );
+	}
+
+	/**
+	 * Properties an inline <svg> inherits from the HTML around it.
+	 *
+	 * @return array<string,string>
+	 */
+	private function svgInherit( ComputedStyle $s ) : array {
+		$inherit = [
+			'color' => $s->color()?->toHex() ?? '#000000',
+			'font-family' => $s->get( 'font-family' ),
+			'font-size' => round( $s->fontSize / 0.75, 3 ) . 'px',
+			'font-weight' => (string) $s->fontWeight(),
+			'font-style' => $s->fontStyle(),
+			'visibility' => $s->get( 'visibility' ),
+		];
+		foreach ( ['fill', 'fill-opacity', 'fill-rule', 'stroke', 'stroke-width', 'stroke-opacity', 'stroke-linecap', 'stroke-linejoin', 'stroke-dasharray', 'stroke-dashoffset', 'stroke-miterlimit', 'text-anchor'] as $p ) {
+			if ( isset( $s->props[$p] ) ) {
+				$inherit[$p] = $s->props[$p];
+			}
+		}
+		return $inherit;
 	}
 
 	/** @return array{float,float} offsets for the given free space */
@@ -885,7 +923,7 @@ final class Painter {
 		if ( $box->style->hasRadius() || 'cover' === $fit || 'none' === $fit ) {
 			$this->roundedPath( [$x, $y, $w, $h], $this->innerRadii( $box ) )->clip();
 		}
-		$this->c->image( $img, $x + $ox, $y + $oy, $dw, $dh );
+		$this->drawImage( $img, $x + $ox, $y + $oy, $dw, $dh, null !== $box->element && 'svg' === strtolower( $box->element->nodeName ) ? $box : null );
 		$this->c->restore();
 	}
 }
