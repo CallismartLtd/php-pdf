@@ -7,24 +7,24 @@
  *   php examples/02-html-invoice.php
  */
 
-declare(strict_types=1);
+declare( strict_types=1 );
 
 require __DIR__ . '/../vendor/autoload.php';
 
 use Callismart\PhpPdf\Document;
 
-@mkdir(__DIR__ . '/output');
+@mkdir( __DIR__ . '/output' );
 
 $rows = '';
 $total = 0;
-for ($i = 1; $i <= 40; $i++) {
-    $qty = ($i % 4) + 1;
-    $price = 12.5 * (($i % 7) + 1);
-    $total += $qty * $price;
-    $rows .= sprintf('<tr><td>%d</td><td>Consulting service #%d</td><td class="num">%d</td><td class="num">€%s</td><td class="num">€%s</td></tr>',
-        $i, $i, $qty, number_format($price, 2), number_format($qty * $price, 2));
+for ( $i = 1; $i <= 40; $i++ ) {
+	$qty = ( $i % 4 ) + 1;
+	$price = 12.5 * ( ( $i % 7 ) + 1 );
+	$total += $qty * $price;
+	$rows .= sprintf( '<tr><td>%d</td><td>Consulting service #%d</td><td class="num">%d</td><td class="num">€%s</td><td class="num">€%s</td></tr>',
+		$i, $i, $qty, number_format( $price, 2 ), number_format( $qty * $price, 2 ) );
 }
-$totalFmt = number_format($total, 2);
+$totalFmt = number_format( $total, 2 );
 
 $html = <<<HTML
 <!DOCTYPE html>
@@ -84,5 +84,5 @@ $html = <<<HTML
 </html>
 HTML;
 
-Document::fromHtml($html)->save(__DIR__ . '/output/02-html-invoice.pdf');
+Document::fromHtml( $html )->save( __DIR__ . '/output/02-html-invoice.pdf' );
 echo "Wrote examples/output/02-html-invoice.pdf\n";

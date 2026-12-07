@@ -1,6 +1,6 @@
 <?php
 
-declare(strict_types=1);
+declare( strict_types=1 );
 
 namespace Callismart\PhpPdf;
 
@@ -28,646 +28,590 @@ use Callismart\PhpPdf\Writer\PdfString;
  *       ->end()
  *       ->save('hello.pdf');
  */
-final class Document
-{
-    private Unit $unit = Unit::Millimeter;
-    private PageSize $pageSize;
-    /** @var array{float,float,float,float} top, right, bottom, left in points */
-    private array $margins;
-    /** @var list<Page> */
-    private array $pages = [];
-    private FontManager $fonts;
-    private Resources $resources;
-    private Metadata $metadata;
-    /** @var list<Watermark> */
-    private array $watermarks = [];
-    /** @var list<\Closure> */
-    private array $pageDecorators = [];
-    /** @var list<array{title:string,page:int,top:float,level:int}> */
-    private array $bookmarks = [];
-    /** @var array<string,array{int,float}> name => [page index, top] */
-    private array $destinations = [];
-    /** @var array<string,Image> */
-    private array $imageCache = [];
-    private bool $compress = true;
-    private ?string $pageLayout = null;
-    private ?string $pageMode = null;
-    /** @var array<string,mixed> */
-    private array $viewerPreferences = ['DisplayDocTitle' => true];
-
-    public function __construct(string|PageSize $pageSize = 'A4', ?string $orientation = null)
-    {
-        $this->pageSize = PageSize::of($pageSize, $orientation);
-        $m = Unit::Millimeter->toPoints(20);
-        $this->margins = [$m, $m, $m, $m];
-        $this->fonts = new FontManager();
-        $this->resources = new Resources();
-        $this->metadata = new Metadata();
-    }
-
-    public static function create(string|PageSize $pageSize = 'A4', ?string $orientation = null): self
-    {
-        return new self($pageSize, $orientation);
-    }
-
-    /** Create a document from HTML in one call. */
-    public static function fromHtml(string $html, ?HtmlOptions $options = null): self
-    {
-        return (new self())->html($html, $options);
-    }
-
-    // ------------------------------------------------------------------
-    // Configuration
-    // ------------------------------------------------------------------
-
-    /** Unit used by the fluent API (pt, mm, cm, in, px). Default: mm. */
-    public function setUnit(Unit|string $unit): self
-    {
-        $this->unit = Unit::from_($unit);
-        return $this;
-    }
-
-    public function unit(): Unit
-    {
-        return $this->unit;
-    }
-
-    /** Default size for new pages ("A4", "Letter landscape", PageSize). */
-    public function setPageSize(string|PageSize $size, ?string $orientation = null): self
-    {
-        $this->pageSize = PageSize::of($size, $orientation);
-        return $this;
-    }
-
-    public function pageSize(): PageSize
-    {
-        return $this->pageSize;
-    }
-
-    /** Margins in document units, CSS order (top, right, bottom, left). */
-    public function setMargins(float $top, ?float $right = null, ?float $bottom = null, ?float $left = null): self
-    {
-        $right ??= $top;
-        $bottom ??= $top;
-        $left ??= $right;
-        $this->margins = array_map($this->unit->toPoints(...), [$top, $right, $bottom, $left]);
-        return $this;
-    }
-
-    /** @return array{float,float,float,float} margins in points */
-    public function marginsPt(): array
-    {
-        return $this->margins;
-    }
-
-    /** @param array{float,float,float,float} $margins in points */
-    public function setMarginsPt(array $margins): self
-    {
-        $this->margins = $margins;
-        return $this;
-    }
-
-    public function setCompression(bool $compress): self
-    {
-        $this->compress = $compress;
-        return $this;
-    }
-
-    /**
-     * How the viewer opens the document.
-     *
-     * @param 'single'|'continuous'|'two-left'|'two-right'|'two-page-left'|'two-page-right'|null $layout
-     * @param 'none'|'outlines'|'thumbs'|'fullscreen'|null $mode
-     */
-    public function setDisplay(?string $layout = null, ?string $mode = null): self
-    {
-        $this->pageLayout = match ($layout) {
-            'single' => 'SinglePage', 'continuous' => 'OneColumn', 'two-left' => 'TwoColumnLeft',
-            'two-right' => 'TwoColumnRight', 'two-page-left' => 'TwoPageLeft', 'two-page-right' => 'TwoPageRight',
-            default => null,
-        };
-        $this->pageMode = match ($mode) {
-            'none' => 'UseNone', 'outlines' => 'UseOutlines', 'thumbs' => 'UseThumbs', 'fullscreen' => 'FullScreen',
-            default => null,
-        };
-        return $this;
-    }
-
-    /** @param array<string,bool|string> $prefs e.g. ['HideToolbar' => true, 'FitWindow' => true] */
-    public function setViewerPreferences(array $prefs): self
-    {
-        $this->viewerPreferences = array_merge($this->viewerPreferences, $prefs);
-        return $this;
-    }
-
-    // ------------------------------------------------------------------
-    // Metadata
-    // ------------------------------------------------------------------
-
-    public function metadata(): Metadata
-    {
-        return $this->metadata;
-    }
-
-    public function setTitle(string $title): self
-    {
-        $this->metadata->setTitle($title);
-        return $this;
-    }
-
-    public function setAuthor(string ...$authors): self
-    {
-        $this->metadata->setAuthor(...$authors);
-        return $this;
-    }
-
-    public function setSubject(string $subject): self
-    {
-        $this->metadata->setSubject($subject);
-        return $this;
-    }
-
-    /** @param string|list<string> $keywords */
-    public function setKeywords(string|array $keywords): self
-    {
-        $this->metadata->setKeywords($keywords);
-        return $this;
-    }
-
-    public function setCreator(string $creator): self
-    {
-        $this->metadata->setCreator($creator);
-        return $this;
-    }
-
-    public function setProducer(string $producer): self
-    {
-        $this->metadata->setProducer($producer);
-        return $this;
-    }
-
-    public function setLanguage(string $lang): self
-    {
-        $this->metadata->setLanguage($lang);
-        return $this;
-    }
-
-    public function setCopyright(string $notice, ?string $url = null): self
-    {
-        $this->metadata->setCopyright($notice, $url);
-        return $this;
-    }
-
-    public function setCreationDate(\DateTimeInterface|string $date): self
-    {
-        $this->metadata->setCreationDate($date);
-        return $this;
-    }
-
-    /** Custom metadata property. */
-    public function setMeta(string $key, string|int|float|bool $value): self
-    {
-        $this->metadata->set($key, $value);
-        return $this;
-    }
-
-    // ------------------------------------------------------------------
-    // Fonts & images
-    // ------------------------------------------------------------------
-
-    public function fonts(): FontManager
-    {
-        return $this->fonts;
-    }
-
-    /**
-     * Register a TrueType/OpenType font file under a family name.
-     *
-     * @param int|string $weight 100-900 or "normal"/"bold"
-     */
-    public function registerFont(string $family, string|FontInterface $file, int|string $weight = 400, string $style = 'normal'): self
-    {
-        $this->fonts->register($family, $file, $weight, $style);
-        return $this;
-    }
-
-    /**
-     * Register a whole family at once.
-     *
-     * @param array{regular?:string,bold?:string,italic?:string,bolditalic?:string} $files
-     */
-    public function registerFontFamily(string $family, array $files): self
-    {
-        $map = ['regular' => [400, 'normal'], 'bold' => [700, 'normal'], 'italic' => [400, 'italic'], 'bolditalic' => [700, 'italic']];
-        foreach ($files as $variant => $file) {
-            $v = strtolower(str_replace(['-', '_', ' '], '', $variant));
-            if (!isset($map[$v])) {
-                throw new PdfException("Unknown font variant '{$variant}'");
-            }
-            $this->fonts->register($family, $file, ...$map[$v]);
-        }
-        return $this;
-    }
-
-    public function registerFontDirectory(string $dir): self
-    {
-        $this->fonts->registerDirectory($dir);
-        return $this;
-    }
-
-    /** Fonts tried, in order, for characters missing from the selected font. */
-    public function setFallbackFonts(string ...$families): self
-    {
-        $this->fonts->setFallbacks(...$families);
-        return $this;
-    }
-
-    public function setDefaultFont(string $family): self
-    {
-        $this->fonts->setDefaultFamily($family);
-        return $this;
-    }
-
-    /** Load (and cache) an image from a path, data URI or raw bytes. */
-    public function loadImage(string $source): Image
-    {
-        $key = strlen($source) < 4096 ? $source : md5($source);
-        if (isset($this->imageCache[$key])) {
-            return $this->imageCache[$key];
-        }
-        $img = match (true) {
-            str_starts_with($source, 'data:') => Image::fromDataUri($source),
-            strlen($source) < 4096 && is_file($source) => Image::fromFile($source),
-            default => Image::fromString($source),
-        };
-        return $this->imageCache[$key] = $img;
-    }
-
-    /** @internal */
-    public function resources(): Resources
-    {
-        return $this->resources;
-    }
-
-    // ------------------------------------------------------------------
-    // Pages
-    // ------------------------------------------------------------------
-
-    public function addPage(string|PageSize|null $size = null, ?string $orientation = null): Page
-    {
-        $ps = $size === null ? ($orientation ? PageSize::of($this->pageSize, $orientation) : $this->pageSize) : PageSize::of($size, $orientation);
-        $page = new Page($this, $ps, $this->margins, count($this->pages));
-        $this->pages[] = $page;
-        return $page;
-    }
-
-    /** @internal add a page with explicit margins in points */
-    public function addPageWithMargins(PageSize $size, array $margins): Page
-    {
-        $page = new Page($this, $size, $margins, count($this->pages));
-        $this->pages[] = $page;
-        return $page;
-    }
-
-    /** Page by 1-based number. */
-    public function page(int $number): Page
-    {
-        return $this->pages[$number - 1] ?? throw new PdfException("Page {$number} does not exist");
-    }
-
-    /** @return list<Page> */
-    public function pages(): array
-    {
-        return $this->pages;
-    }
-
-    public function pageCount(): int
-    {
-        return count($this->pages);
-    }
-
-    public function lastPage(): ?Page
-    {
-        return $this->pages[count($this->pages) - 1] ?? null;
-    }
-
-    /**
-     * Render HTML (with CSS) as flowing content starting on a new page.
-     */
-    public function html(string $html, ?HtmlOptions $options = null): self
-    {
-        (new HtmlRenderer($this, $options ?? new HtmlOptions()))->render($html);
-        return $this;
-    }
-
-    /** Render an HTML file; relative resources resolve against its directory. */
-    public function htmlFile(string $path, ?HtmlOptions $options = null): self
-    {
-        if (!is_file($path)) {
-            throw new PdfException("HTML file '{$path}' not found");
-        }
-        $options ??= new HtmlOptions();
-        $options->basePath ??= dirname((string) realpath($path));
-        return $this->html((string) file_get_contents($path), $options);
-    }
-
-    // ------------------------------------------------------------------
-    // Decorations
-    // ------------------------------------------------------------------
-
-    public function watermark(Watermark $watermark): self
-    {
-        $this->watermarks[] = $watermark;
-        return $this;
-    }
-
-    /**
-     * Run a callback on every page at render time, e.g. for headers,
-     * footers and page numbers. Drawing happens on top of the content.
-     *
-     * @param \Closure(Page $page, int $number, int $total): mixed $callback
-     */
-    public function onEveryPage(\Closure $callback): self
-    {
-        $this->pageDecorators[] = $callback;
-        return $this;
-    }
-
-    public function header(\Closure $callback): self
-    {
-        return $this->onEveryPage($callback);
-    }
-
-    public function footer(\Closure $callback): self
-    {
-        return $this->onEveryPage($callback);
-    }
-
-    /**
-     * Add "Page X of Y" style numbering.
-     *
-     * @param string $format placeholders {page} and {pages}
-     * @param string $position bottom-center, bottom-right, bottom-left, top-*
-     */
-    public function pageNumbers(string $format = 'Page {page} of {pages}', string $position = 'bottom-center', float $fontSize = 9, string|Color $color = '#666666', ?string $font = null, int $startAt = 1): self
-    {
-        return $this->onEveryPage(function (Page $page, int $n, int $total) use ($format, $position, $fontSize, $color, $font, $startAt) {
-            if ($n < $startAt) {
-                return;
-            }
-            $label = strtr($format, ['{page}' => (string) $n, '{pages}' => (string) $total]);
-            $m = $page->margins();
-            $y = str_starts_with($position, 'top') ? $m['top'] / 2 : $page->height() - $m['bottom'] / 2;
-            $unitPt = $this->unit->points();
-            $y -= ($fontSize * 1.25 / 2) / $unitPt;
-            [$x, $align] = match (true) {
-                str_ends_with($position, 'left') => [$m['left'], 'left'],
-                str_ends_with($position, 'right') => [$page->width() - $m['right'], 'right'],
-                default => [$page->width() / 2, 'center'],
-            };
-            $page->font($font ?? $this->fonts->defaultFamily(), $fontSize)->textColor($color)->text($x, $y, $label, $align);
-        });
-    }
-
-    /**
-     * Add an outline entry (bookmark).
-     *
-     * @param int $pageIndex 0-based page index
-     * @param float $top position in points from the top of the page
-     */
-    public function addBookmark(string $title, int $pageIndex, float $top = 0, int $level = 0): self
-    {
-        $this->bookmarks[] = ['title' => $title, 'page' => $pageIndex, 'top' => $top, 'level' => max(0, $level)];
-        return $this;
-    }
-
-    /** Bookmark the given 1-based page (fluent helper). */
-    public function bookmark(string $title, ?int $page = null, int $level = 0): self
-    {
-        return $this->addBookmark($title, ($page ?? $this->pageCount()) - 1, 0, $level);
-    }
-
-    /** @internal Register a named destination (used for #anchor links). */
-    public function addDestination(string $name, int $pageIndex, float $top): self
-    {
-        $this->destinations[$name] ??= [$pageIndex, $top];
-        return $this;
-    }
-
-    // ------------------------------------------------------------------
-    // Output
-    // ------------------------------------------------------------------
-
-    /** Build the PDF and return its bytes. */
-    public function render(): string
-    {
-        if (!$this->pages) {
-            $this->addPage();
-        }
-        $store = new ObjectStore($this->compress);
-        $catalogRef = $store->reserve();
-        $pagesRef = $store->reserve();
-        $pageRefs = [];
-        foreach ($this->pages as $i => $_) {
-            $pageRefs[$i] = $store->reserve();
-        }
-        $total = count($this->pages);
-
-        foreach ($this->pages as $i => $page) {
-            $size = $page->size();
-            $under = new Canvas($this->resources, $size->height);
-            $over = new Canvas($this->resources, $size->height);
-            foreach ($this->watermarks as $wm) {
-                if ($wm->appliesTo($i + 1, $total)) {
-                    $wm->apply($wm->isBehind() ? $under : $over, $size->width, $size->height, $this->fonts);
-                }
-            }
-            foreach ($this->pageDecorators as $decorator) {
-                $page->drawOn($over, fn (Page $p) => $decorator($p, $i + 1, $total));
-            }
-
-            $streams = [];
-            $used = [];
-            foreach ([$under, $page->mainCanvas(), $over] as $k => $canvas) {
-                if ($canvas->isEmpty()) {
-                    continue;
-                }
-                $content = $k === 1 ? "q\n" . $canvas->content() . "Q\n" : "q\n" . $canvas->content() . "Q\n";
-                $streams[] = $store->addStream($content);
-                foreach ($canvas->usedResources() as $name) {
-                    $used[$name] = true;
-                }
-            }
-            $res = ['ProcSet' => [new PdfName('PDF'), new PdfName('Text'), new PdfName('ImageB'), new PdfName('ImageC'), new PdfName('ImageI')]];
-            foreach (array_keys($used) as $name) {
-                $res[Resources::category($name)][$name] = $this->resources->ref($store, $name);
-            }
-
-            $annots = [];
-            foreach ($page->annotations() as $a) {
-                [$x, $y, $w, $h] = $a['rect'];
-                $rect = [$x, $size->height - $y - $h, $x + $w, $size->height - $y];
-                $annot = ['Type' => 'Annot', 'Subtype' => 'Link', 'Rect' => array_map('floatval', $rect), 'Border' => [0, 0, 0]];
-                if (isset($a['uri'])) {
-                    $annot['A'] = ['S' => 'URI', 'URI' => PdfString::text($a['uri'])];
-                } elseif (isset($a['name'])) {
-                    if (!isset($this->destinations[$a['name']])) {
-                        continue;
-                    }
-                    [$pi, $top] = $this->destinations[$a['name']];
-                    $annot['Dest'] = $this->dest($pageRefs, $pi, $top);
-                } elseif (isset($a['page'])) {
-                    if (!isset($pageRefs[$a['page']])) {
-                        continue;
-                    }
-                    $annot['Dest'] = $this->dest($pageRefs, $a['page'], $a['top']);
-                }
-                $annots[] = $store->add($annot);
-            }
-
-            $store->add([
-                'Type' => 'Page',
-                'Parent' => $pagesRef,
-                'MediaBox' => [0, 0, (float) $size->width, (float) $size->height],
-                'Resources' => $res,
-                'Contents' => count($streams) === 1 ? $streams[0] : $streams,
-                'Annots' => $annots ?: null,
-            ], $pageRefs[$i]);
-        }
-
-        $store->add(['Type' => 'Pages', 'Kids' => array_values($pageRefs), 'Count' => $total], $pagesRef);
-        $this->resources->writeAll($store);
-
-        $catalog = ['Type' => 'Catalog', 'Pages' => $pagesRef];
-        $xmp = $this->metadata->xmp();
-        $catalog['Metadata'] = $store->addStream($xmp, ['Type' => 'Metadata', 'Subtype' => 'XML'], compress: false);
-        if ($this->metadata->language() !== null) {
-            $catalog['Lang'] = PdfString::text($this->metadata->language());
-        }
-        $catalog['ViewerPreferences'] = $this->viewerPreferences;
-        if ($this->pageLayout) {
-            $catalog['PageLayout'] = $this->pageLayout;
-        }
-        if ($this->bookmarks) {
-            $catalog['Outlines'] = $this->writeOutlines($store, $pageRefs);
-            $catalog['PageMode'] = $this->pageMode ?? 'UseOutlines';
-        } elseif ($this->pageMode) {
-            $catalog['PageMode'] = $this->pageMode;
-        }
-        if ($this->destinations) {
-            $names = [];
-            $dests = $this->destinations;
-            ksort($dests, SORT_STRING);
-            foreach ($dests as $name => [$pi, $top]) {
-                if (isset($pageRefs[$pi])) {
-                    $names[] = PdfString::text((string) $name);
-                    $names[] = $this->dest($pageRefs, $pi, $top);
-                }
-            }
-            $catalog['Names'] = ['Dests' => $store->add(['Names' => $names])];
-        }
-        $store->add($catalog, $catalogRef);
-        $info = $store->add($this->metadata->infoDictionary());
-
-        $id = PdfString::binary(md5($this->metadata->documentId(), true));
-        return $store->output($catalogRef, $info, ['ID' => [$id, $id]]);
-    }
-
-    /** @param array<int,PdfReference> $pageRefs */
-    private function dest(array $pageRefs, int $pageIndex, float $top): array
-    {
-        $h = $this->pages[$pageIndex]->size()->height;
-        return [$pageRefs[$pageIndex], new PdfName('XYZ'), 0, (float) max(0, $h - $top), 0];
-    }
-
-    /** @param array<int,PdfReference> $pageRefs */
-    private function writeOutlines(ObjectStore $store, array $pageRefs): PdfReference
-    {
-        $root = $store->reserve();
-        // Build a tree from the flat (title, level) list.
-        $nodes = [];
-        $stack = [-1];
-        $children = [-1 => []];
-        foreach ($this->bookmarks as $i => $b) {
-            if (!isset($pageRefs[$b['page']])) {
-                continue;
-            }
-            $nodes[$i] = $b + ['ref' => $store->reserve()];
-            $children[$i] = [];
-            while (count($stack) > 1 && $nodes[$stack[count($stack) - 1]]['level'] >= $b['level']) {
-                array_pop($stack);
-            }
-            $parent = $stack[count($stack) - 1];
-            $nodes[$i]['parent'] = $parent;
-            $children[$parent][] = $i;
-            $stack[] = $i;
-        }
-        $countAll = function (int $id) use (&$countAll, $children): int {
-            $n = 0;
-            foreach ($children[$id] as $c) {
-                $n += 1 + $countAll($c);
-            }
-            return $n;
-        };
-        foreach ($nodes as $i => $n) {
-            $siblings = $children[$n['parent']];
-            $pos = array_search($i, $siblings, true);
-            $kids = $children[$i];
-            $store->add([
-                'Title' => PdfString::text($n['title']),
-                'Parent' => $n['parent'] === -1 ? $root : $nodes[$n['parent']]['ref'],
-                'Prev' => $pos > 0 ? $nodes[$siblings[$pos - 1]]['ref'] : null,
-                'Next' => isset($siblings[$pos + 1]) ? $nodes[$siblings[$pos + 1]]['ref'] : null,
-                'First' => $kids ? $nodes[$kids[0]]['ref'] : null,
-                'Last' => $kids ? $nodes[$kids[count($kids) - 1]]['ref'] : null,
-                'Count' => $kids ? $countAll($i) : null,
-                'Dest' => $this->dest($pageRefs, $n['page'], $n['top']),
-            ], $n['ref']);
-        }
-        $top = $children[-1];
-        return $store->add([
-            'Type' => 'Outlines',
-            'First' => $top ? $nodes[$top[0]]['ref'] : null,
-            'Last' => $top ? $nodes[$top[count($top) - 1]]['ref'] : null,
-            'Count' => $countAll(-1),
-        ], $root);
-    }
-
-    /** Write the PDF to a file. */
-    public function save(string $path): self
-    {
-        if (file_put_contents($path, $this->render()) === false) {
-            throw new PdfException("Could not write '{$path}'");
-        }
-        return $this;
-    }
-
-    /** Return the PDF as a string. */
-    public function output(): string
-    {
-        return $this->render();
-    }
-
-    public function toBase64(): string
-    {
-        return base64_encode($this->render());
-    }
-
-    /**
-     * Send the PDF to the browser.
-     *
-     * @param bool $inline true to display in the browser, false to force download
-     */
-    public function stream(string $filename = 'document.pdf', bool $inline = true): void
-    {
-        $pdf = $this->render();
-        if (!headers_sent()) {
-            $safe = str_replace(['"', "\r", "\n"], '', $filename);
-            header('Content-Type: application/pdf');
-            header('Content-Length: ' . strlen($pdf));
-            header(sprintf('Content-Disposition: %s; filename="%s"; filename*=UTF-8\'\'%s', $inline ? 'inline' : 'attachment', $safe, rawurlencode($filename)));
-            header('Cache-Control: private, max-age=0, must-revalidate');
-        }
-        echo $pdf;
-    }
+final class Document {
+	private Unit $unit = Unit::Millimeter;
+	private PageSize $pageSize;
+	/** @var array{float,float,float,float} top, right, bottom, left in points */
+	private array $margins;
+	/** @var list<Page> */
+	private array $pages = [];
+	private FontManager $fonts;
+	private Resources $resources;
+	private Metadata $metadata;
+	/** @var list<Watermark> */
+	private array $watermarks = [];
+	/** @var list<\Closure> */
+	private array $pageDecorators = [];
+	/** @var list<array{title:string,page:int,top:float,level:int}> */
+	private array $bookmarks = [];
+	/** @var array<string,array{int,float}> name => [page index, top] */
+	private array $destinations = [];
+	/** @var array<string,Image> */
+	private array $imageCache = [];
+	private bool $compress = true;
+	private ?string $pageLayout = null;
+	private ?string $pageMode = null;
+	/** @var array<string,mixed> */
+	private array $viewerPreferences = ['DisplayDocTitle' => true];
+
+	public function __construct( string|PageSize $pageSize = 'A4', ?string $orientation = null ) {
+		$this->pageSize = PageSize::of( $pageSize, $orientation );
+		$m = Unit::Millimeter->toPoints( 20 );
+		$this->margins = [$m, $m, $m, $m];
+		$this->fonts = new FontManager();
+		$this->resources = new Resources();
+		$this->metadata = new Metadata();
+	}
+
+	public static function create( string|PageSize $pageSize = 'A4', ?string $orientation = null ) : self {
+		return new self( $pageSize, $orientation );
+	}
+
+	/** Create a document from HTML in one call. */
+	public static function fromHtml( string $html, ?HtmlOptions $options = null ) : self {
+		return ( new self() )->html( $html, $options );
+	}
+
+	// ------------------------------------------------------------------
+	// Configuration
+	// ------------------------------------------------------------------
+
+	/** Unit used by the fluent API (pt, mm, cm, in, px). Default: mm. */
+	public function setUnit( Unit|string $unit ) : self {
+		$this->unit = Unit::from_( $unit );
+		return $this;
+	}
+
+	public function unit() : Unit {
+		return $this->unit;
+	}
+
+	/** Default size for new pages ("A4", "Letter landscape", PageSize). */
+	public function setPageSize( string|PageSize $size, ?string $orientation = null ) : self {
+		$this->pageSize = PageSize::of( $size, $orientation );
+		return $this;
+	}
+
+	public function pageSize() : PageSize {
+		return $this->pageSize;
+	}
+
+	/** Margins in document units, CSS order (top, right, bottom, left). */
+	public function setMargins( float $top, ?float $right = null, ?float $bottom = null, ?float $left = null ) : self {
+		$right ??= $top;
+		$bottom ??= $top;
+		$left ??= $right;
+		$this->margins = array_map( $this->unit->toPoints( ... ), [$top, $right, $bottom, $left] );
+		return $this;
+	}
+
+	/** @return array{float,float,float,float} margins in points */
+	public function marginsPt() : array {
+		return $this->margins;
+	}
+
+	/** @param array{float,float,float,float} $margins in points */
+	public function setMarginsPt( array $margins ) : self {
+		$this->margins = $margins;
+		return $this;
+	}
+
+	public function setCompression( bool $compress ) : self {
+		$this->compress = $compress;
+		return $this;
+	}
+
+	/**
+	 * How the viewer opens the document.
+	 *
+	 * @param 'single'|'continuous'|'two-left'|'two-right'|'two-page-left'|'two-page-right'|null $layout
+	 * @param 'none'|'outlines'|'thumbs'|'fullscreen'|null $mode
+	 */
+	public function setDisplay( ?string $layout = null, ?string $mode = null ) : self {
+		$this->pageLayout = match ( $layout ) {
+			'single' => 'SinglePage', 'continuous' => 'OneColumn', 'two-left' => 'TwoColumnLeft',
+			'two-right' => 'TwoColumnRight', 'two-page-left' => 'TwoPageLeft', 'two-page-right' => 'TwoPageRight',
+			default => null,
+		};
+		$this->pageMode = match ( $mode ) {
+			'none' => 'UseNone', 'outlines' => 'UseOutlines', 'thumbs' => 'UseThumbs', 'fullscreen' => 'FullScreen',
+			default => null,
+		};
+		return $this;
+	}
+
+	/** @param array<string,bool|string> $prefs e.g. ['HideToolbar' => true, 'FitWindow' => true] */
+	public function setViewerPreferences( array $prefs ) : self {
+		$this->viewerPreferences = array_merge( $this->viewerPreferences, $prefs );
+		return $this;
+	}
+
+	// ------------------------------------------------------------------
+	// Metadata
+	// ------------------------------------------------------------------
+
+	public function metadata() : Metadata {
+		return $this->metadata;
+	}
+
+	public function setTitle( string $title ) : self {
+		$this->metadata->setTitle( $title );
+		return $this;
+	}
+
+	public function setAuthor( string ...$authors ) : self {
+		$this->metadata->setAuthor( ...$authors );
+		return $this;
+	}
+
+	public function setSubject( string $subject ) : self {
+		$this->metadata->setSubject( $subject );
+		return $this;
+	}
+
+	/** @param string|list<string> $keywords */
+	public function setKeywords( string|array $keywords ) : self {
+		$this->metadata->setKeywords( $keywords );
+		return $this;
+	}
+
+	public function setCreator( string $creator ) : self {
+		$this->metadata->setCreator( $creator );
+		return $this;
+	}
+
+	public function setProducer( string $producer ) : self {
+		$this->metadata->setProducer( $producer );
+		return $this;
+	}
+
+	public function setLanguage( string $lang ) : self {
+		$this->metadata->setLanguage( $lang );
+		return $this;
+	}
+
+	public function setCopyright( string $notice, ?string $url = null ) : self {
+		$this->metadata->setCopyright( $notice, $url );
+		return $this;
+	}
+
+	public function setCreationDate( \DateTimeInterface|string $date ) : self {
+		$this->metadata->setCreationDate( $date );
+		return $this;
+	}
+
+	/** Custom metadata property. */
+	public function setMeta( string $key, string|int|float|bool $value ) : self {
+		$this->metadata->set( $key, $value );
+		return $this;
+	}
+
+	// ------------------------------------------------------------------
+	// Fonts & images
+	// ------------------------------------------------------------------
+
+	public function fonts() : FontManager {
+		return $this->fonts;
+	}
+
+	/**
+	 * Register a TrueType/OpenType font file under a family name.
+	 *
+	 * @param int|string $weight 100-900 or "normal"/"bold"
+	 */
+	public function registerFont( string $family, string|FontInterface $file, int|string $weight = 400, string $style = 'normal' ) : self {
+		$this->fonts->register( $family, $file, $weight, $style );
+		return $this;
+	}
+
+	/**
+	 * Register a whole family at once.
+	 *
+	 * @param array{regular?:string,bold?:string,italic?:string,bolditalic?:string} $files
+	 */
+	public function registerFontFamily( string $family, array $files ) : self {
+		$map = ['regular' => [400, 'normal'], 'bold' => [700, 'normal'], 'italic' => [400, 'italic'], 'bolditalic' => [700, 'italic']];
+		foreach ( $files as $variant => $file ) {
+			$v = strtolower( str_replace( ['-', '_', ' '], '', $variant ) );
+			if ( ! isset( $map[$v] ) ) {
+				throw new PdfException( "Unknown font variant '{$variant}'" );
+			}
+			$this->fonts->register( $family, $file, ...$map[$v] );
+		}
+		return $this;
+	}
+
+	public function registerFontDirectory( string $dir ) : self {
+		$this->fonts->registerDirectory( $dir );
+		return $this;
+	}
+
+	/** Fonts tried, in order, for characters missing from the selected font. */
+	public function setFallbackFonts( string ...$families ) : self {
+		$this->fonts->setFallbacks( ...$families );
+		return $this;
+	}
+
+	public function setDefaultFont( string $family ) : self {
+		$this->fonts->setDefaultFamily( $family );
+		return $this;
+	}
+
+	/** Load (and cache) an image from a path, data URI or raw bytes. */
+	public function loadImage( string $source ) : Image {
+		$key = strlen( $source ) < 4096 ? $source : md5( $source );
+		if ( isset( $this->imageCache[$key] ) ) {
+			return $this->imageCache[$key];
+		}
+		$img = match ( true ) {
+			str_starts_with( $source, 'data:' ) => Image::fromDataUri( $source ),
+			strlen( $source ) < 4096 && is_file( $source ) => Image::fromFile( $source ),
+			default => Image::fromString( $source ),
+		};
+		return $this->imageCache[$key] = $img;
+	}
+
+	/** @internal */
+	public function resources() : Resources {
+		return $this->resources;
+	}
+
+	// ------------------------------------------------------------------
+	// Pages
+	// ------------------------------------------------------------------
+
+	public function addPage( string|PageSize|null $size = null, ?string $orientation = null ) : Page {
+		$ps = null === $size ? ( $orientation ? PageSize::of( $this->pageSize, $orientation ) : $this->pageSize ) : PageSize::of( $size, $orientation );
+		$page = new Page( $this, $ps, $this->margins, count( $this->pages ) );
+		$this->pages[] = $page;
+		return $page;
+	}
+
+	/** @internal add a page with explicit margins in points */
+	public function addPageWithMargins( PageSize $size, array $margins ) : Page {
+		$page = new Page( $this, $size, $margins, count( $this->pages ) );
+		$this->pages[] = $page;
+		return $page;
+	}
+
+	/** Page by 1-based number. */
+	public function page( int $number ) : Page {
+		return $this->pages[$number - 1] ?? throw new PdfException( "Page {$number} does not exist" );
+	}
+
+	/** @return list<Page> */
+	public function pages() : array {
+		return $this->pages;
+	}
+
+	public function pageCount() : int {
+		return count( $this->pages );
+	}
+
+	public function lastPage() : ?Page {
+		return $this->pages[count( $this->pages ) - 1] ?? null;
+	}
+
+	/**
+	 * Render HTML (with CSS) as flowing content starting on a new page.
+	 */
+	public function html( string $html, ?HtmlOptions $options = null ) : self {
+		( new HtmlRenderer( $this, $options ?? new HtmlOptions() ) )->render( $html );
+		return $this;
+	}
+
+	/** Render an HTML file; relative resources resolve against its directory. */
+	public function htmlFile( string $path, ?HtmlOptions $options = null ) : self {
+		if ( ! is_file( $path ) ) {
+			throw new PdfException( "HTML file '{$path}' not found" );
+		}
+		$options ??= new HtmlOptions();
+		$options->basePath ??= dirname( (string) realpath( $path ) );
+		return $this->html( (string) file_get_contents( $path ), $options );
+	}
+
+	// ------------------------------------------------------------------
+	// Decorations
+	// ------------------------------------------------------------------
+
+	public function watermark( Watermark $watermark ) : self {
+		$this->watermarks[] = $watermark;
+		return $this;
+	}
+
+	/**
+	 * Run a callback on every page at render time, e.g. for headers,
+	 * footers and page numbers. Drawing happens on top of the content.
+	 *
+	 * @param \Closure(Page $page, int $number, int $total): mixed $callback
+	 */
+	public function onEveryPage( \Closure $callback ) : self {
+		$this->pageDecorators[] = $callback;
+		return $this;
+	}
+
+	public function header( \Closure $callback ) : self {
+		return $this->onEveryPage( $callback );
+	}
+
+	public function footer( \Closure $callback ) : self {
+		return $this->onEveryPage( $callback );
+	}
+
+	/**
+	 * Add "Page X of Y" style numbering.
+	 *
+	 * @param string $format placeholders {page} and {pages}
+	 * @param string $position bottom-center, bottom-right, bottom-left, top-*
+	 */
+	public function pageNumbers( string $format = 'Page {page} of {pages}', string $position = 'bottom-center', float $fontSize = 9, string|Color $color = '#666666', ?string $font = null, int $startAt = 1 ) : self {
+		return $this->onEveryPage( function ( Page $page, int $n, int $total ) use ( $format, $position, $fontSize, $color, $font, $startAt ) {
+			if ( $n < $startAt ) {
+				return;
+			}
+			$label = strtr( $format, ['{page}' => (string) $n, '{pages}' => (string) $total] );
+			$m = $page->margins();
+			$y = str_starts_with( $position, 'top' ) ? $m['top'] / 2 : $page->height() - $m['bottom'] / 2;
+			$unitPt = $this->unit->points();
+			$y -= ( $fontSize * 1.25 / 2 ) / $unitPt;
+			[$x, $align] = match ( true ) {
+				str_ends_with( $position, 'left' ) => [$m['left'], 'left'],
+				str_ends_with( $position, 'right' ) => [$page->width() - $m['right'], 'right'],
+				default => [$page->width() / 2, 'center'],
+			};
+			$page->font( $font ?? $this->fonts->defaultFamily(), $fontSize )->textColor( $color )->text( $x, $y, $label, $align );
+		} );
+	}
+
+	/**
+	 * Add an outline entry (bookmark).
+	 *
+	 * @param int $pageIndex 0-based page index
+	 * @param float $top position in points from the top of the page
+	 */
+	public function addBookmark( string $title, int $pageIndex, float $top = 0, int $level = 0 ) : self {
+		$this->bookmarks[] = ['title' => $title, 'page' => $pageIndex, 'top' => $top, 'level' => max( 0, $level )];
+		return $this;
+	}
+
+	/** Bookmark the given 1-based page (fluent helper). */
+	public function bookmark( string $title, ?int $page = null, int $level = 0 ) : self {
+		return $this->addBookmark( $title, ( $page ?? $this->pageCount() ) - 1, 0, $level );
+	}
+
+	/** @internal Register a named destination (used for #anchor links). */
+	public function addDestination( string $name, int $pageIndex, float $top ) : self {
+		$this->destinations[$name] ??= [$pageIndex, $top];
+		return $this;
+	}
+
+	// ------------------------------------------------------------------
+	// Output
+	// ------------------------------------------------------------------
+
+	/** Build the PDF and return its bytes. */
+	public function render() : string {
+		if ( ! $this->pages ) {
+			$this->addPage();
+		}
+		$store = new ObjectStore( $this->compress );
+		$catalogRef = $store->reserve();
+		$pagesRef = $store->reserve();
+		$pageRefs = [];
+		foreach ( $this->pages as $i => $_ ) {
+			$pageRefs[$i] = $store->reserve();
+		}
+		$total = count( $this->pages );
+
+		foreach ( $this->pages as $i => $page ) {
+			$size = $page->size();
+			$under = new Canvas( $this->resources, $size->height );
+			$over = new Canvas( $this->resources, $size->height );
+			foreach ( $this->watermarks as $wm ) {
+				if ( $wm->appliesTo( $i + 1, $total ) ) {
+					$wm->apply( $wm->isBehind() ? $under : $over, $size->width, $size->height, $this->fonts );
+				}
+			}
+			foreach ( $this->pageDecorators as $decorator ) {
+				$page->drawOn( $over, fn ( Page $p ) => $decorator( $p, $i + 1, $total ) );
+			}
+
+			$streams = [];
+			$used = [];
+			foreach ( [$under, $page->mainCanvas(), $over] as $k => $canvas ) {
+				if ( $canvas->isEmpty() ) {
+					continue;
+				}
+				$content = 1 === $k ? "q\n" . $canvas->content() . "Q\n" : "q\n" . $canvas->content() . "Q\n";
+				$streams[] = $store->addStream( $content );
+				foreach ( $canvas->usedResources() as $name ) {
+					$used[$name] = true;
+				}
+			}
+			$res = ['ProcSet' => [new PdfName( 'PDF' ), new PdfName( 'Text' ), new PdfName( 'ImageB' ), new PdfName( 'ImageC' ), new PdfName( 'ImageI' )]];
+			foreach ( array_keys( $used ) as $name ) {
+				$res[Resources::category( $name )][$name] = $this->resources->ref( $store, $name );
+			}
+
+			$annots = [];
+			foreach ( $page->annotations() as $a ) {
+				[$x, $y, $w, $h] = $a['rect'];
+				$rect = [$x, $size->height - $y - $h, $x + $w, $size->height - $y];
+				$annot = ['Type' => 'Annot', 'Subtype' => 'Link', 'Rect' => array_map( 'floatval', $rect ), 'Border' => [0, 0, 0]];
+				if ( isset( $a['uri'] ) ) {
+					$annot['A'] = ['S' => 'URI', 'URI' => PdfString::text( $a['uri'] )];
+				} elseif ( isset( $a['name'] ) ) {
+					if ( ! isset( $this->destinations[$a['name']] ) ) {
+						continue;
+					}
+					[$pi, $top] = $this->destinations[$a['name']];
+					$annot['Dest'] = $this->dest( $pageRefs, $pi, $top );
+				} elseif ( isset( $a['page'] ) ) {
+					if ( ! isset( $pageRefs[$a['page']] ) ) {
+						continue;
+					}
+					$annot['Dest'] = $this->dest( $pageRefs, $a['page'], $a['top'] );
+				}
+				$annots[] = $store->add( $annot );
+			}
+
+			$store->add( [
+				'Type' => 'Page',
+				'Parent' => $pagesRef,
+				'MediaBox' => [0, 0, (float) $size->width, (float) $size->height],
+				'Resources' => $res,
+				'Contents' => 1 === count( $streams ) ? $streams[0] : $streams,
+				'Annots' => $annots ?: null,
+			], $pageRefs[$i] );
+		}
+
+		$store->add( ['Type' => 'Pages', 'Kids' => array_values( $pageRefs ), 'Count' => $total], $pagesRef );
+		$this->resources->writeAll( $store );
+
+		$catalog = ['Type' => 'Catalog', 'Pages' => $pagesRef];
+		$xmp = $this->metadata->xmp();
+		$catalog['Metadata'] = $store->addStream( $xmp, ['Type' => 'Metadata', 'Subtype' => 'XML'], compress: false );
+		if ( null !== $this->metadata->language() ) {
+			$catalog['Lang'] = PdfString::text( $this->metadata->language() );
+		}
+		$catalog['ViewerPreferences'] = $this->viewerPreferences;
+		if ( $this->pageLayout ) {
+			$catalog['PageLayout'] = $this->pageLayout;
+		}
+		if ( $this->bookmarks ) {
+			$catalog['Outlines'] = $this->writeOutlines( $store, $pageRefs );
+			$catalog['PageMode'] = $this->pageMode ?? 'UseOutlines';
+		} elseif ( $this->pageMode ) {
+			$catalog['PageMode'] = $this->pageMode;
+		}
+		if ( $this->destinations ) {
+			$names = [];
+			$dests = $this->destinations;
+			ksort( $dests, SORT_STRING );
+			foreach ( $dests as $name => [$pi, $top] ) {
+				if ( isset( $pageRefs[$pi] ) ) {
+					$names[] = PdfString::text( (string) $name );
+					$names[] = $this->dest( $pageRefs, $pi, $top );
+				}
+			}
+			$catalog['Names'] = ['Dests' => $store->add( ['Names' => $names] )];
+		}
+		$store->add( $catalog, $catalogRef );
+		$info = $store->add( $this->metadata->infoDictionary() );
+
+		$id = PdfString::binary( md5( $this->metadata->documentId(), true ) );
+		return $store->output( $catalogRef, $info, ['ID' => [$id, $id]] );
+	}
+
+	/** @param array<int,PdfReference> $pageRefs */
+	private function dest( array $pageRefs, int $pageIndex, float $top ) : array {
+		$h = $this->pages[$pageIndex]->size()->height;
+		return [$pageRefs[$pageIndex], new PdfName( 'XYZ' ), 0, (float) max( 0, $h - $top ), 0];
+	}
+
+	/** @param array<int,PdfReference> $pageRefs */
+	private function writeOutlines( ObjectStore $store, array $pageRefs ) : PdfReference {
+		$root = $store->reserve();
+		// Build a tree from the flat (title, level) list.
+		$nodes = [];
+		$stack = [-1];
+		$children = [-1 => []];
+		foreach ( $this->bookmarks as $i => $b ) {
+			if ( ! isset( $pageRefs[$b['page']] ) ) {
+				continue;
+			}
+			$nodes[$i] = $b + ['ref' => $store->reserve()];
+			$children[$i] = [];
+			while ( count( $stack ) > 1 && $nodes[$stack[count( $stack ) - 1]]['level'] >= $b['level'] ) {
+				array_pop( $stack );
+			}
+			$parent = $stack[count( $stack ) - 1];
+			$nodes[$i]['parent'] = $parent;
+			$children[$parent][] = $i;
+			$stack[] = $i;
+		}
+		$countAll = function ( int $id ) use ( &$countAll, $children ) : int {
+			$n = 0;
+			foreach ( $children[$id] as $c ) {
+				$n += 1 + $countAll( $c );
+			}
+			return $n;
+		};
+		foreach ( $nodes as $i => $n ) {
+			$siblings = $children[$n['parent']];
+			$pos = array_search( $i, $siblings, true );
+			$kids = $children[$i];
+			$store->add( [
+				'Title' => PdfString::text( $n['title'] ),
+				'Parent' => -1 === $n['parent'] ? $root : $nodes[$n['parent']]['ref'],
+				'Prev' => $pos > 0 ? $nodes[$siblings[$pos - 1]]['ref'] : null,
+				'Next' => isset( $siblings[$pos + 1] ) ? $nodes[$siblings[$pos + 1]]['ref'] : null,
+				'First' => $kids ? $nodes[$kids[0]]['ref'] : null,
+				'Last' => $kids ? $nodes[$kids[count( $kids ) - 1]]['ref'] : null,
+				'Count' => $kids ? $countAll( $i ) : null,
+				'Dest' => $this->dest( $pageRefs, $n['page'], $n['top'] ),
+			], $n['ref'] );
+		}
+		$top = $children[-1];
+		return $store->add( [
+			'Type' => 'Outlines',
+			'First' => $top ? $nodes[$top[0]]['ref'] : null,
+			'Last' => $top ? $nodes[$top[count( $top ) - 1]]['ref'] : null,
+			'Count' => $countAll( -1 ),
+		], $root );
+	}
+
+	/** Write the PDF to a file. */
+	public function save( string $path ) : self {
+		if ( false === file_put_contents( $path, $this->render() ) ) {
+			throw new PdfException( "Could not write '{$path}'" );
+		}
+		return $this;
+	}
+
+	/** Return the PDF as a string. */
+	public function output() : string {
+		return $this->render();
+	}
+
+	public function toBase64() : string {
+		return base64_encode( $this->render() );
+	}
+
+	/**
+	 * Send the PDF to the browser.
+	 *
+	 * @param bool $inline true to display in the browser, false to force download
+	 */
+	public function stream( string $filename = 'document.pdf', bool $inline = true ) : void {
+		$pdf = $this->render();
+		if ( ! headers_sent() ) {
+			$safe = str_replace( ['"', "\r", "\n"], '', $filename );
+			header( 'Content-Type: application/pdf' );
+			header( 'Content-Length: ' . strlen( $pdf ) );
+			header( sprintf( 'Content-Disposition: %s; filename="%s"; filename*=UTF-8\'\'%s', $inline ? 'inline' : 'attachment', $safe, rawurlencode( $filename ) ) );
+			header( 'Cache-Control: private, max-age=0, must-revalidate' );
+		}
+		echo $pdf;
+	}
 }

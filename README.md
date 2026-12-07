@@ -15,14 +15,14 @@ fluent API and flow an HTML body underneath it.
 ```php
 use Callismart\PhpPdf\Document;
 
-Document::fromHtml('<h1>Hello</h1><p>From <b>HTML</b>.</p>')->save('hello.pdf');
+Document::fromHtml( '<h1>Hello</h1><p>From <b>HTML</b>.</p>' )->save( 'hello.pdf' );
 
-Document::create('A4')
-    ->addPage()
-        ->font('helvetica', 24, 'bold')->text(20, 20, 'Hello')
-        ->fillColor('#3b82f6')->rect(20, 30, 60, 10, 'F', 2)
-    ->end()
-    ->save('fluent.pdf');
+Document::create( 'A4' )
+	->addPage()
+	->font( 'helvetica', 24, 'bold' )->text( 20, 20, 'Hello' )
+	->fillColor( '#3b82f6' )->rect( 20, 30, 60, 10, 'F', 2 )
+	->end()
+	->save( 'fluent.pdf' );
 ```
 
 ---
@@ -100,18 +100,19 @@ the same document.
 ### Documents and pages
 
 ```php
-$doc = Document::create('A4');                 // or 'Letter', 'A5 landscape', PageSize::custom(100, 150)
-$doc = Document::create('Letter', 'landscape');
+$doc = Document::create( 'A4' );  // or 'Letter', 'A5 landscape', PageSize::custom(100, 150)
+$doc = Document::create( 'Letter', 'landscape' );
 
-$doc->setUnit('mm')
-    ->setMargins(20)                            // CSS-style: 1–4 values (top, right, bottom, left)
-    ->setCompression(true)                      // on by default
-    ->setDisplay('continuous', 'outlines');     // layout: single|continuous|two-left|two-right|two-page-left|two-page-right
-                                                // mode:   none|outlines|thumbs|fullscreen
+$doc->setUnit( 'mm' )
+	->setMargins( 20 )                         // CSS-style: 1–4 values (top, right, bottom, left)
+	->setCompression( true )                   // on by default
+	// layout: single|continuous|two-left|two-right|two-page-left|two-page-right
+	// mode:   none|outlines|thumbs|fullscreen
+	->setDisplay( 'continuous', 'outlines' );
 
-$page = $doc->addPage();                        // uses the document size
-$doc->addPage('A5', 'landscape');               // per-page size
-$doc->page(1);                                  // 1-based access
+$page = $doc->addPage();             // uses the document size
+$doc->addPage( 'A5', 'landscape' );  // per-page size
+$doc->page( 1 );                     // 1-based access
 $doc->pageCount();
 ```
 
@@ -122,20 +123,20 @@ Named sizes are `A0`–`A7`, `B4`–`B6`, `C4`–`C6`, `DL`, `Letter`, `Legal`,
 
 ```php
 $page
-    ->font('helvetica', 12)                     // family, size in pt, optional style
-    ->font('times', 14, 'bold italic')          // style: bold, italic, or a weight like "600"
-    ->fontSize(10)->bold()->italic(false)
-    ->textColor('#1f2937')                      // any CSS colour, [r,g,b], or a Color
-    ->letterSpacing(0.5)                        // pt
-    ->lineHeight(1.4)                           // multiple of the font size
+	->font( 'helvetica', 12 )             // family, size in pt, optional style
+	->font( 'times', 14, 'bold italic' )  // style: bold, italic, or a weight like "600"
+	->fontSize( 10 )->bold()->italic( false )
+	->textColor( '#1f2937' )              // any CSS colour, [r,g,b], or a Color
+	->letterSpacing( 0.5 )                // pt
+	->lineHeight( 1.4 )                   // multiple of the font size
 
-    ->text(20, 20, 'Single line')               // align: left|center|right
-    ->text(105, 30, 'Centred on x', 'center')
-    ->textBox(20, 40, 80, $longText, 'justify') // wraps to 80 units; left|center|right|justify
-    ->paragraph('Flows from the cursor and moves it down', 'left', spaceAfter: 4);
+	->text( 20, 20, 'Single line' )                // align: left|center|right
+	->text( 105, 30, 'Centred on x', 'center' )
+	->textBox( 20, 40, 80, $longText, 'justify' )  // wraps to 80 units; left|center|right|justify
+	->paragraph( 'Flows from the cursor and moves it down', 'left', spaceAfter: 4 );
 
-$page->textWidth('How wide?');                  // in document units
-$page->cursor(); $page->setCursor(100);         // where paragraph() writes next
+$page->textWidth( 'How wide?' );           // in document units
+$page->cursor(); $page->setCursor( 100 );  // where paragraph() writes next
 ```
 
 `textBox()` accepts `null` as `y` to start at the cursor. Both `textBox()`
@@ -145,13 +146,13 @@ and `paragraph()` advance the cursor past what they wrote.
 
 ```php
 $page
-    ->fillColor('#fde68a')->strokeColor('rgb(180 83 9)')
-    ->lineWidth(0.5)->dash([2, 1])              // dash() with no arguments resets
-    ->line(10, 10, 100, 10)
-    ->rect(10, 20, 50, 30, 'FS', 3)             // style: S stroke, F fill, FS both; radius or [tl,tr,br,bl]
-    ->circle(80, 35, 10, 'F')
-    ->ellipse(120, 35, 20, 10)
-    ->polygon([[150, 50], [170, 20], [190, 50]], 'FS');
+	->fillColor( '#fde68a' )->strokeColor( 'rgb(180 83 9)' )
+	->lineWidth( 0.5 )->dash( [2, 1] )  // dash() with no arguments resets
+	->line( 10, 10, 100, 10 )
+	->rect( 10, 20, 50, 30, 'FS', 3 )   // style: S stroke, F fill, FS both; radius or [tl,tr,br,bl]
+	->circle( 80, 35, 10, 'F' )
+	->ellipse( 120, 35, 20, 10 )
+	->polygon( [[150, 50], [170, 20], [190, 50]], 'FS' );
 ```
 
 Colours accept everything CSS does (hex, `rgb()`, `hsl()`, `hwb()` and named
@@ -163,12 +164,12 @@ written as real DeviceCMYK, not converted to RGB.
 ```php
 use Callismart\PhpPdf\Graphics\Gradient;
 
-$page->gradient(10, 10, 100, 30, ['#1e3a8a', '#3b82f6'], 90);           // linear, angle in degrees
-$page->gradient(10, 50, 100, 30, [[0, 'red'], [0.3, 'gold'], [1, 'blue']]);
-$page->gradient(10, 90, 60, 60, Gradient::radial(['white', 'navy']), radius: 30);
+$page->gradient( 10, 10, 100, 30, ['#1e3a8a', '#3b82f6'], 90 );  // linear, angle in degrees
+$page->gradient( 10, 50, 100, 30, [[0, 'red'], [0.3, 'gold'], [1, 'blue']] );
+$page->gradient( 10, 90, 60, 60, Gradient::radial( ['white', 'navy'] ), radius: 30 );
 
-$page->withOpacity(0.4, fn (Page $p) => $p->fillColor('blue')->circle(50, 50, 20, 'F'));
-$page->rotated(-30, 100, 100, fn (Page $p) => $p->text(100, 100, 'Tilted', 'center'));
+$page->withOpacity( 0.4, fn ( Page $p ) => $p->fillColor( 'blue' )->circle( 50, 50, 20, 'F' ) );
+$page->rotated( -30, 100, 100, fn ( Page $p ) => $p->text( 100, 100, 'Tilted', 'center' ) );
 ```
 
 Opacity nests: a 50% group inside a 50% group renders at 25%.
@@ -176,16 +177,16 @@ Opacity nests: a 50% group inside a 50% group renders at 25%.
 ### Images on a page
 
 ```php
-$page->image('photo.jpg', 10, 10, 80);                      // height from aspect ratio
-$page->image('logo.png', 10, 10, null, 15);                 // width from aspect ratio
-$page->image('chart.png', 10, 10, 80, 40, fit: true);       // contain within box, centred
-$page->image('data:image/png;base64,...', 10, 10, 20);
+$page->image( 'photo.jpg', 10, 10, 80 );                 // height from aspect ratio
+$page->image( 'logo.png', 10, 10, null, 15 );            // width from aspect ratio
+$page->image( 'chart.png', 10, 10, 80, 40, fit: true );  // contain within box, centred
+$page->image( 'data:image/png;base64,...', 10, 10, 20 );
 ```
 
 ### HTML inside a fluent page
 
 ```php
-$page->html('<p style="color:red">Rich <b>text</b> here</p>', x: 20, y: 60, width: 120);
+$page->html( '<p style="color:red">Rich <b>text</b> here</p>', x: 20, y: 60, width: 120 );
 ```
 
 The fragment is laid out into that box and the page cursor moves below it.
@@ -207,20 +208,20 @@ use Callismart\PhpPdf\Document;
 use Callismart\PhpPdf\Html\HtmlOptions;
 
 // One call
-Document::fromHtml($html)->save('out.pdf');
+Document::fromHtml( $html )->save( 'out.pdf' );
 
 // With options and an existing document
-$doc = Document::create('A4')->setTitle('Report');
-$doc->html($html, HtmlOptions::create()
-    ->basePath(__DIR__ . '/templates')   // resolve relative src/href here
-    ->css('body { font-size: 11pt }')    // extra CSS applied after the document's own
-    ->media('print')                     // @media evaluation (default: print)
-    ->pageSize('A4 landscape')           // overrides @page size
-    ->margins('2cm 1.5cm')               // overrides @page margin
-    ->headingBookmarks(true)             // h1–h6 become PDF bookmarks (default on)
-    ->importMetadata(true));             // <title>, <meta>, <html lang> → PDF metadata (default on)
+$doc = Document::create( 'A4' )->setTitle( 'Report' );
+$doc->html( $html, HtmlOptions::create()
+	->basePath( __DIR__ . '/templates' )  // resolve relative src/href here
+	->css( 'body { font-size: 11pt }' )   // extra CSS applied after the document's own
+	->media( 'print' )                    // @media evaluation (default: print)
+	->pageSize( 'A4 landscape' )          // overrides @page size
+	->margins( '2cm 1.5cm' )              // overrides @page margin
+	->headingBookmarks( true )            // h1–h6 become PDF bookmarks (default on)
+	->importMetadata( true ) );           // <title>, <meta>, <html lang> → PDF metadata (default on)
 
-$doc->htmlFile('templates/invoice.html'); // basePath defaults to the file's directory
+$doc->htmlFile( 'templates/invoice.html' );  // basePath defaults to the file's directory
 ```
 
 HTML can be called more than once. Each call starts on a new page.
@@ -295,20 +296,20 @@ register a TrueType/OpenType font.
 ### Custom fonts
 
 ```php
-$doc->registerFont('Inter', 'fonts/Inter-Regular.ttf');
-$doc->registerFont('Inter', 'fonts/Inter-Bold.ttf', 700);
-$doc->registerFont('Inter', 'fonts/Inter-Italic.ttf', 400, 'italic');
+$doc->registerFont( 'Inter', 'fonts/Inter-Regular.ttf' );
+$doc->registerFont( 'Inter', 'fonts/Inter-Bold.ttf', 700 );
+$doc->registerFont( 'Inter', 'fonts/Inter-Italic.ttf', 400, 'italic' );
 
-$doc->registerFontFamily('Lora', [
-    'regular'    => 'fonts/Lora-Regular.ttf',
-    'bold'       => 'fonts/Lora-Bold.ttf',
-    'italic'     => 'fonts/Lora-Italic.ttf',
-    'bolditalic' => 'fonts/Lora-BoldItalic.ttf',
-]);
+$doc->registerFontFamily( 'Lora', [
+	'regular'    => 'fonts/Lora-Regular.ttf',
+	'bold'       => 'fonts/Lora-Bold.ttf',
+	'italic'     => 'fonts/Lora-Italic.ttf',
+	'bolditalic' => 'fonts/Lora-BoldItalic.ttf',
+] );
 
-$doc->registerFontDirectory('fonts/');   // reads family/weight/style from each file
-$doc->setDefaultFont('Inter');           // used when nothing else is specified
-$doc->fonts()->alias('Brand', 'Inter');  // extra names for a family
+$doc->registerFontDirectory( 'fonts/' );   // reads family/weight/style from each file
+$doc->setDefaultFont( 'Inter' );           // used when nothing else is specified
+$doc->fonts()->alias( 'Brand', 'Inter' );  // extra names for a family
 ```
 
 In HTML you can use `@font-face`:
@@ -339,9 +340,9 @@ italic file, bold and italic are synthesised (stroke-emboldening and skew).
 **Fallback fonts** handle characters the chosen font lacks:
 
 ```php
-$doc->registerFont('Noto', 'NotoSans-Regular.ttf')
-    ->registerFont('NotoCJK', 'NotoSansCJK-Regular.ttc')
-    ->setFallbackFonts('Noto', 'NotoCJK');
+$doc->registerFont( 'Noto', 'NotoSans-Regular.ttf' )
+	->registerFont( 'NotoCJK', 'NotoSansCJK-Regular.ttc' )
+	->setFallbackFonts( 'Noto', 'NotoCJK' );
 ```
 
 Text is split per character into runs of the first font that has each glyph.
@@ -363,9 +364,9 @@ are embedded only once. Load an image explicitly to reuse it or to read its
 size:
 
 ```php
-$logo = $doc->loadImage('logo.png');      // path, data: URI or raw bytes
-$logo->width; $logo->height;              // pixels
-$page->image($logo, 10, 10, 30);
+$logo = $doc->loadImage( 'logo.png' );  // path, data: URI or raw bytes
+$logo->width; $logo->height;            // pixels
+$page->image( $logo, 10, 10, 30 );
 ```
 
 In HTML, `<img>` supports `width`/`height` attributes and CSS, `object-fit`
@@ -382,19 +383,19 @@ image renders its `alt` text.
 use Callismart\PhpPdf\Watermark;
 
 $doc->watermark(
-    Watermark::text('CONFIDENTIAL')
-        ->font('helvetica', 700)       // family, weight, style
-        ->fontSize(72)                 // pt
-        ->color('#dc2626')
-        ->opacity(0.15)
-        ->rotate(45)                   // degrees, counter-clockwise
+	Watermark::text( 'CONFIDENTIAL' )
+		->font( 'helvetica', 700 )  // family, weight, style
+		->fontSize( 72 )            // pt
+		->color( '#dc2626' )
+		->opacity( 0.15 )
+		->rotate( 45 )              // degrees, counter-clockwise
 );
 
-$doc->watermark(Watermark::image('logo.png')->width(0.5)->opacity(0.1));   // width as a fraction of the page
+$doc->watermark( Watermark::image( 'logo.png' )->width( 0.5 )->opacity( 0.1 ) );  // width as a fraction of the page
 
-$doc->watermark(Watermark::text('DRAFT')->outlined()->position('top-right', -30, 30)->onPages('first'));
+$doc->watermark( Watermark::text( 'DRAFT' )->outlined()->position( 'top-right', -30, 30 )->onPages( 'first' ) );
 
-$doc->watermark(Watermark::text('© ACME')->tiled(gap: 60)->fontSize(10)->opacity(0.05)->behindContent());
+$doc->watermark( Watermark::text( '© ACME' )->tiled( gap: 60 )->fontSize( 10 )->opacity( 0.05 )->behindContent() );
 ```
 
 | Option | Values |
@@ -412,15 +413,15 @@ Any number of watermarks can be combined.
 ## Headers, footers and page numbers
 
 ```php
-$doc->pageNumbers();                                       // "Page 1 of 3", bottom centre
-$doc->pageNumbers('{page} / {pages}', 'bottom-right', fontSize: 8, color: '#999', startAt: 2);
+$doc->pageNumbers();  // "Page 1 of 3", bottom centre
+$doc->pageNumbers( '{page} / {pages}', 'bottom-right', fontSize: 8, color: '#999', startAt: 2 );
 
-$doc->header(function (Page $page, int $number, int $total) {
-    $page->font('helvetica', 9)->textColor('#666')->text(20, 10, 'ACME Corp — Annual report');
-    $page->strokeColor('#ddd')->line(20, 15, $page->width() - 20, 15);
-});
+$doc->header( function ( Page $page, int $number, int $total ) {
+	$page->font( 'helvetica', 9 )->textColor( '#666' )->text( 20, 10, 'ACME Corp — Annual report' );
+	$page->strokeColor( '#ddd' )->line( 20, 15, $page->width() - 20, 15 );
+} );
 
-$doc->footer(fn (Page $p, int $n) => $n > 1 ? $p->text(20, $p->height() - 10, 'Continued') : null);
+$doc->footer( fn ( Page $p, int $n ) => $n > 1 ? $p->text( 20, $p->height() - 10, 'Continued' ) : null );
 ```
 
 Callbacks run at render time on every page, so `$total` is always correct.
@@ -436,24 +437,26 @@ metadata stream** (Dublin Core, XMP, PDF and XMP Rights schemas). Tools
 that read either one see the same values.
 
 ```php
-$doc->setTitle('Quarterly report')               // Unicode-safe
-    ->setAuthor('Jane Doe', 'John Roe')          // multiple authors stay separate in XMP
-    ->setSubject('Financial results')
-    ->setKeywords(['finance', 'Q4'])             // or 'finance, Q4'
-    ->setCreator('Reporting service v3')         // the application that made the content
-    ->setProducer('My App')                      // default: "Callismart PHP-PDF"
-    ->setLanguage('en-GB')                       // document /Lang, also used by screen readers
-    ->setCopyright('© 2026 ACME Ltd', 'https://acme.example/terms')  // XMP rights + Marked=true
-    ->setCreationDate('2026-01-15T09:00:00Z')    // defaults to now
-    ->setMeta('Department', 'Finance')           // custom fields: Info dict + XMP pdfx namespace
-    ->setMeta('Classification', 'Internal');
+$doc
+	->setTitle( 'Quarterly report' )             // Unicode-safe
+	->setAuthor( 'Jane Doe', 'John Roe' )        // multiple authors stay separate in XMP
+	->setSubject( 'Financial results' )
+	->setKeywords( ['finance', 'Q4'] )           // or 'finance, Q4'
+	->setCreator( 'Reporting service v3' )       // the application that made the content
+	->setProducer( 'My App' )                    // default: "Callismart PHP-PDF"
+	->setLanguage( 'en-GB' )                     // document /Lang, also used by screen readers
+	->setCopyright( '© 2026 ACME Ltd', 'https://acme.example/terms' )  // XMP rights + Marked=true
+	->setCreationDate( '2026-01-15T09:00:00Z' )  // defaults to now
+	->setMeta( 'Department', 'Finance' )         // custom fields: Info dict + XMP pdfx namespace
+	->setMeta( 'Classification', 'Internal' );
 
-$m = $doc->metadata();                           // the Metadata object for less common fields
-$m->setModificationDate(new DateTimeImmutable())
-  ->setTrapped(false)
-  ->setDocumentId('3f2b…')                       // stable xmpMM:DocumentID across versions
-  ->addKeyword('audited');
-$m->fill(['title' => '…', 'author' => '…', 'Custom' => '…']);  // bulk set from an array
+$m = $doc->metadata();  // the Metadata object for less common fields
+$m
+	->setModificationDate( new DateTimeImmutable() )
+	->setTrapped( false )
+	->setDocumentId( '3f2b…' )  // stable xmpMM:DocumentID across versions
+	->addKeyword( 'audited' );
+$m->fill( ['title' => '…', 'author' => '…', 'Custom' => '…'] );  // bulk set from an array
 ```
 
 ---
@@ -462,14 +465,14 @@ $m->fill(['title' => '…', 'author' => '…', 'Custom' => '…']);  // bulk set
 
 ```php
 // Bookmarks (document outline)
-$doc->addPage()->bookmark('Chapter 1');
-$doc->addPage()->bookmark('Section 1.1', level: 1);
-$doc->bookmark('Appendix', page: 5);
+$doc->addPage()->bookmark( 'Chapter 1' );
+$doc->addPage()->bookmark( 'Section 1.1', level: 1 );
+$doc->bookmark( 'Appendix', page: 5 );
 
 // Links on a page
-$page->link(20, 50, 40, 6, 'https://example.com');     // external URL
-$page->linkToPage(20, 60, 40, 6, page: 3, top: 0);     // internal page
-$page->link(20, 70, 40, 6, '#totals');                 // named destination (an HTML id)
+$page->link( 20, 50, 40, 6, 'https://example.com' );  // external URL
+$page->linkToPage( 20, 60, 40, 6, page: 3, top: 0 );  // internal page
+$page->link( 20, 70, 40, 6, '#totals' );              // named destination (an HTML id)
 ```
 
 In HTML:
@@ -483,17 +486,17 @@ In HTML:
 ## Output
 
 ```php
-$doc->save('/path/out.pdf');                  // write a file
-$bytes = $doc->output();                      // the PDF as a string
-$b64 = $doc->toBase64();                      // e.g. for JSON APIs or email attachments
-$doc->stream('invoice.pdf');                  // send headers + body, inline in the browser
-$doc->stream('invoice.pdf', inline: false);   // force a download
+$doc->save( '/path/out.pdf' );                 // write a file
+$bytes = $doc->output();                       // the PDF as a string
+$b64 = $doc->toBase64();                       // e.g. for JSON APIs or email attachments
+$doc->stream( 'invoice.pdf' );                 // send headers + body, inline in the browser
+$doc->stream( 'invoice.pdf', inline: false );  // force a download
 ```
 
 With a PSR-7 or framework response, use `output()`:
 
 ```php
-return new Response($doc->output(), 200, ['Content-Type' => 'application/pdf']);
+return new Response( $doc->output(), 200, ['Content-Type' => 'application/pdf'] );
 ```
 
 The output is PDF 1.7 with a cross-reference table. Content streams, fonts
@@ -520,9 +523,9 @@ is **locked down by default**:
 
 ```php
 HtmlOptions::create()
-    ->basePath('/app/templates')                    // relative URLs resolve here; also an allowed root
-    ->allowPath('/app/public/images', '/app/storage/fonts')
-    ->allowRemote(false);
+	->basePath( '/app/templates' )  // relative URLs resolve here; also an allowed root
+	->allowPath( '/app/public/images', '/app/storage/fonts' )
+	->allowRemote( false );
 ```
 
 Escape user content before putting it into HTML (`htmlspecialchars`), just
@@ -629,8 +632,17 @@ These are the honest gaps, so you can decide before you build on it:
 
 ```bash
 composer install
-vendor/bin/phpunit
+composer test        # PHPUnit
+composer cs:check    # coding standard, report only
+composer cs          # coding standard, fix in place
 ```
+
+The coding standard lives in `.php-cs-fixer.dist.php`:
+- tabs for indentation, braces on the same line;
+- spaces inside parentheses (`foo( $a )`), `function foo() : string`;
+- Yoda comparisons (`null === $x`) and `! $x`.
+
+It only changes formatting, never behaviour, so no risky rules are enabled.
 
 The suite checks that every PDF's cross-reference table points at real
 objects. When `pdftotext` (poppler-utils) is installed, it also extracts the
