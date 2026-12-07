@@ -12,6 +12,11 @@ beyond common PHP extensions. It has two ways in:
   `<svg>`, so logos and charts stay sharp at any zoom.
 - **Barcodes and QR codes** built in (QR, Code 128, Code 39, EAN-13, EAN-8,
   UPC-A), from PHP or with a `<barcode>` tag in HTML.
+- **Documents for business workflows:** fillable form fields, digital
+  signatures (PAdES, with timestamps), PDF/A-2/3 archiving with attached
+  files (e-invoices), and password protection.
+- **Right-to-left text and Arabic shaping**, with the full Unicode
+  bidirectional algorithm.
 
 Both write the same PDF, so you can mix them: draw a letterhead with the
 fluent API and flow an HTML body underneath it.
@@ -46,11 +51,14 @@ Document::create( 'A4' )
 11. [Metadata](#metadata)
 12. [Bookmarks and links](#bookmarks-and-links)
 13. [Passwords and permissions](#passwords-and-permissions)
-14. [Output](#output)
-15. [Security](#security)
-16. [CSS support reference](#css-support-reference)
-17. [Limitations](#limitations)
-18. [Development](#development)
+14. [Form fields](#form-fields)
+15. [Digital signatures](#digital-signatures)
+16. [PDF/A and attachments](#pdfa-and-attachments)
+17. [Output](#output)
+18. [Security](#security)
+19. [CSS support reference](#css-support-reference)
+20. [Limitations](#limitations)
+21. [Development](#development)
 
 ---
 
@@ -784,6 +792,144 @@ content matters.
 
 ---
 
+## Form fields
+
+Fillable fields that readers can type into, tick and choose from in any PDF
+viewer:
+
+```php
+$doc->addPage()
+	->textField( 'name', 50, 30, 100, 8, '', ['tooltip' => 'Full name', 'required' => true] )
+	->textField( 'notes', 50, 42, 100, 25, '', ['multiline' => true] )
+	->textField( 'pin', 50, 70, 40, 8, '', ['password' => true, 'maxLength' => 4] )
+	->checkbox( 'terms', 50, 82, 5, checked: true )
+	->radio( 'plan', 'basic', 50, 92, 5, checked: true )   // buttons of a group share the name
+	->radio( 'plan', 'pro', 70, 92, 5 )
+	->select( 'country', 50, 102, 60, 8, ['gb' => 'United Kingdom', 'ng' => 'Nigeria'], 'ng' )
+	->select( 'skills', 50, 114, 60, 20, ['PHP', 'SQL', 'Rust'], ['PHP'], ['list' => true, 'multiple' => true] );
+
+$doc->field( 'name' )->value = 'Ada Lovelace';   // fill in before output
+```
+
+Positions and sizes use the document unit. Options for every field:
+- `tooltip`, `required`, `readOnly`;
+- `font` (a family; default Helvetica, or the default font in PDF/A) and
+  `fontSize` (0 fits the box);
+- `color`, `background` and `border` (colours; `null` for none),
+  `borderWidth`, and `align` (`left`, `center`, `right`).
+
+Some options belong to one kind of field:
+- text fields: `multiline`, `password`, `maxLength`, `spellCheck`;
+- check boxes and radio buttons: `style` (`check`, `cross`, `circle`,
+  `square` or `diamond`);
+- check boxes: `exportValue`;
+- radio groups: `allowNone`;
+- choice fields: `list`, `multiple`, `editable`, `sort`.
+
+**From HTML**, `<input>`, `<select>` and `<textarea>` become fields with
+`HtmlOptions::forms()`. The field sits over the control's CSS box, so your
+styling stays. `name`, `value`, `checked`, `selected`, `multiple`,
+`maxlength`, `required`, `readonly`/`disabled`, `title` and `placeholder` (as
+the tooltip) are used. Buttons and file inputs stay static.
+
+```php
+$doc->html( $formHtml, HtmlOptions::create()->forms() );
+```
+
+Without `forms()`, controls are drawn as a static picture of the form.
+
+Every field carries its own appearance, so the values show and print the
+same everywhere, and fields work in PDF/A files.
+
+---
+
+## Digital signatures
+
+Sign with a certificate and its private key, from a `.p12`/`.pfx` bundle or
+PEM files:
+
+```php
+use Callismart\PhpPdf\Security\Signer;
+
+$signer = Signer::fromPkcs12( 'company.p12', 'password' )
+	->reason( 'Contract approved' )
+	->location( 'London' )
+	->contactInfo( 'legal@example.com' );
+
+$doc->sign( $signer );                        // invisible: shows in the signature panel
+$doc->sign( $signer, page: 1, x: 20, y: 250, w: 80, h: 20 );  // a visible box on page 1
+```
+
+The signature covers the whole file: any later change shows as tampering.
+The supported signatures are:
+- **PAdES baseline B-B** (`ETSI.CAdES.detached`) by default, as EU validators
+  expect. Use `->format( 'pkcs7' )` for the older `adbe.pkcs7.detached`
+  format.
+- **SHA-256** with RSA or ECDSA keys. Issuer certificates from the `.p12`
+  are included, or pass them to `Signer::fromPem( $cert, $key, $passphrase,
+  [$intermediate] )`.
+- **Timestamps** from a time-stamping authority (RFC 3161), so the signing
+  time is trusted (PAdES B-T):
+  `->timestamp( 'https://freetsa.org/tsr' )`. The request is an HTTP POST at
+  output time.
+- **Certification signatures**: `->certify( 2 )`. They say what may change
+  afterwards: 1 nothing, 2 filling in forms and signing, 3 also annotations.
+- **Encrypted and PDF/A files**: signatures work with both.
+
+The signatures were checked with OpenSSL (`cms -verify`) and pyHanko (valid,
+covers the entire file, timestamp valid). Viewers show a signature as
+trusted when its certificate chains to a root they trust. A self-signed
+certificate is reported as untrusted, even though the signature is valid.
+Signing needs the `openssl` extension.
+
+---
+
+## PDF/A and attachments
+
+PDF/A is the ISO standard for long-term archiving. Many archives, public
+bodies and e-invoicing schemes require it.
+
+```php
+$doc = Document::create()
+	->pdfA( '3b' )                                 // 2b, 2u, 3b or 3u
+	->registerFont( 'Noto', 'NotoSans-Regular.ttf' )
+	->setDefaultFont( 'Noto' );
+$doc->html( $invoiceHtml );
+$doc->attach( 'invoice.xml', description: 'Invoice data', relationship: 'Data' );
+$doc->save( 'invoice.pdf' );
+```
+
+- **Levels:** `b` guarantees the appearance. `u` also guarantees the text
+  can be searched and copied as Unicode. Part 3 lets you attach any file,
+  such as the XML of a ZUGFeRD/Factur-X invoice. Part 2 only allows PDF/A
+  attachments.
+- **What is added for you:**
+  - an sRGB output intent (a compact ICC profile built in code);
+  - the PDF/A identification in the XMP metadata, with schemas for your
+    custom properties;
+  - Info and XMP metadata that agree;
+  - printable annotations;
+  - field appearances.
+- **What must come from you:**
+  - **Embedded fonts.** The built-in fonts can't be embedded. Register a
+    TrueType/OpenType font and make it the default. In PDF/A mode, `serif`,
+    `monospace` and the other generic families fall back to it.
+  - **A glyph for every character.** If a font lacks one, add a fallback
+    font.
+  - **RGB or gray colours and images, no CMYK**, and **no encryption**.
+
+  When something isn't allowed, `output()` throws a `PdfException` that
+  lists every problem.
+- **Attachments** also work without PDF/A:
+  `attach( $path )` or `attachData( $contents, 'name.csv' )`. They appear in
+  the viewer's attachments panel.
+
+Files were checked against the PDF/A-2/3 rules that apply to what the
+library writes: output intent, metadata, fonts, annotations, actions and
+attachments. A full veraPDF validation was not part of these checks.
+
+---
+
 ## Output
 
 ```php
@@ -932,7 +1078,14 @@ These are the honest gaps, so you can decide before you build on it:
   (`grid-template-areas`) and dense auto-placement do not.
 - **Tables:** while a single row is split across pages, the header is not
   repeated on the pages it continues onto.
-- **No digital signatures, forms (AcroForm) or PDF/A output** yet.
+- **PDF/A** levels a (accessible, tagged PDF) and PDF/A-1 and -4 are not
+  supported; use 2b, 2u, 3b or 3u.
+- **Forms:** no push buttons, actions or JavaScript (calculations,
+  validation). Viewers redraw a text field in their own style once it is
+  edited.
+- **Signatures:** one signature per document, written when it is created
+  (no incremental updates to add signatures later). Revocation data
+  (PAdES B-LT/LTA) is not embedded.
 
 ---
 
@@ -979,7 +1132,9 @@ src/
 ├── Image/                        JPEG/PNG decoding, alpha masks, GD conversion
 ├── Graphics/                     Canvas (content stream builder), gradients, resources
 ├── Svg/                          SVG parser and renderer (paths, styles, gradients, clipping)
-├── Security/                     Encryption: AES-256 (R6) and AES-128 (R4), permissions
+├── Security/                     Encryption (AES-256/128, permissions), signatures (CMS, PAdES, timestamps)
+├── Form/                         Form fields and their appearances (AcroForm)
+├── Conformance/                  PDF/A checks and the sRGB ICC profile
 ├── Barcode/                      QR encoder (Reed-Solomon, masking), Code 128/39, EAN/UPC
 └── Html/
     ├── HtmlRenderer.php          Entry point: parse, cascade, layout, paint, paginate
