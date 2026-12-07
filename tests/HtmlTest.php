@@ -125,6 +125,16 @@ final class HtmlTest extends TestCase
         $this->assertStringContainsString('(Fragment) Tj', $this->streams($doc->output()));
     }
 
+    public function testTextStateDoesNotLeakAfterSyntheticBoldOrLetterSpacing(): void
+    {
+        $font = $this->requireFont();
+        $html = "<style>@font-face{font-family:B;src:url('{$font}')} div{font-family:B}</style>"
+            . "<div>a <b>bold</b> <span style='letter-spacing:2px'>wide</span> after</div>";
+        $content = $this->streams(Document::fromHtml($html)->output());
+        $this->assertMatchesRegularExpression('/q\nBT\n[^Q]*2 Tr\n[^Q]*ET\nQ\n/', $content);
+        $this->assertMatchesRegularExpression('/q\nBT\n[^Q]*Tc\n[^Q]*ET\nQ\n/', $content);
+    }
+
     public function testMalformedHtmlDoesNotCrash(): void
     {
         $doc = Document::fromHtml('<div><p>Unclosed <b>tags <i>everywhere<table><tr><td>cell</div><section>html5 <article>elements</article></section>');

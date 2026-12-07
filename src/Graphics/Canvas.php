@@ -372,7 +372,10 @@ final class Canvas
         $encoded = $face->font->encode($text);
         $ops .= $encoded . ($encoded[0] === '[' ? " TJ\n" : " Tj\n");
         $this->setAlpha($this->groupAlpha * ($color?->alpha ?? 1.0), $this->groupAlpha * ($color?->alpha ?? 1.0));
-        $this->ops .= $ops . "ET\n";
+        // Tr, Tc, Tz, line width and stroke colour belong to the graphics
+        // state and outlive ET, so isolate them from following drawing.
+        $isolate = $face->syntheticBold || $letterSpacing != 0.0 || $horizontalScale != 100.0;
+        $this->ops .= $isolate ? "q\n" . $ops . "ET\nQ\n" : $ops . "ET\n";
         return $this;
     }
 
