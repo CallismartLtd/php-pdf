@@ -4,6 +4,8 @@ declare( strict_types=1 );
 
 namespace Callismart\PhpPdf\Html\Layout;
 
+use Callismart\PhpPdf\Text\Bidi;
+
 /**
  * Line breaking and inline formatting.
  *
@@ -16,6 +18,7 @@ trait InlineLayout {
 	 * @return float content height
 	 */
 	private function layoutInline( Box $box, float $x, float $y, float $width ) : float {
+		$this->resolveBidi( $box );
 		$breaks = [];
 		$height = $this->layoutLines( $box, $x, $y, $width, $breaks );
 		if ( ! $this->paginating() || count( $box->lines ) < 2 ) {
@@ -77,18 +80,131 @@ trait InlineLayout {
 		return null;
 	}
 
+	/**
+	 * Resolve the bidi embedding level of the inline content of a block
+	 * (once): words that change direction inside are split, and every
+	 * atom gets its level. Skipped for left-to-right text without
+	 * right-to-left characters or bidi controls.
+	 */
+	private function resolveBidi( Box $box ) : void {
+		if ( $box->bidiResolved ) {
+			return;
+		}
+		$box->bidiResolved = true;
+		$atoms = $box->atoms ?? [];
+		$style = $box->style;
+		$rtl = 'rtl' === strtolower( $style->get( 'direction' ) );
+		$plaintext = 'plaintext' === strtolower( $style->get( 'unicode-bidi' ) );
+		$needed = $rtl;
+		foreach ( $atoms as $a ) {
+			if ( $needed ) {
+				break;
+			}
+			$needed = '' !== $a->bidi || ( InlineAtom::WORD === $a->type && Bidi::hasRtl( $a->text ) );
+		}
+		if ( ! $needed ) {
+			return;
+		}
+
+		// the paragraph as code points; atoms map to [start, length]
+		$cps = [];
+		$map = [];
+		foreach ( $atoms as $i => $a ) {
+			$start = count( $cps );
+			switch ( $a->type ) {
+				case InlineAtom::WORD:
+					foreach ( mb_str_split( $a->text, 1, 'UTF-8' ) as $ch ) {
+						$cps[] = mb_ord( $ch, 'UTF-8' );
+					}
+					break;
+				case InlineAtom::SPACE:
+					$cps[] = 0x20;
+					break;
+				case InlineAtom::BREAK:
+					$cps[] = 0x2029;
+					break;
+				case InlineAtom::ATOMIC:
+					$cps[] = 0xFFFC;
+					break;
+				default:
+					foreach ( mb_str_split( $a->bidi, 1, 'UTF-8' ) as $ch ) {
+						$cps[] = mb_ord( $ch, 'UTF-8' );
+					}
+			}
+			$map[$i] = [$start, count( $cps ) - $start];
+		}
+		[$level, $levels] = Bidi::resolve( $cps, $plaintext ? null : ( $rtl ? 1 : 0 ) );
+		$box->bidiLevel = $level;
+
+		$out = [];
+		foreach ( $atoms as $i => $a ) {
+			[$start, $length] = $map[$i];
+			if ( InlineAtom::WORD !== $a->type || $length < 2 ) {
+				$l = $length > 0 ? $levels[$start] : Bidi::REMOVED;
+				$a->level = Bidi::REMOVED === $l ? -1 : $l;
+				$out[] = $a;
+				continue;
+			}
+			// split a word where its level changes ("word." in right-to-left text)
+			$chars = mb_str_split( $a->text, 1, 'UTF-8' );
+			$parts = [];
+			$prev = null;
+			foreach ( $chars as $k => $ch ) {
+				$l = $levels[$start + $k];
+				if ( Bidi::REMOVED === $l ) {
+					$l = $prev ?? $level;
+				}
+				if ( $l !== $prev ) {
+					$parts[] = ['', $l];
+					$prev = $l;
+				}
+				$parts[count( $parts ) - 1][0] .= $ch;
+			}
+			if ( 1 === count( $parts ) ) {
+				$a->level = $parts[0][1];
+				$out[] = $a;
+				continue;
+			}
+			foreach ( $parts as $n => [$text, $l] ) {
+				$part = $this->wordPart( $a, $text, $n === count( $parts ) - 1 && $a->breakAfter );
+				$part->level = $l;
+				$out[] = $part;
+			}
+		}
+		// element edges stay next to their content
+		$n = count( $out );
+		for ( $i = 0; $i < $n; $i++ ) {
+			if ( -1 !== $out[$i]->level ) {
+				continue;
+			}
+			$near = $level;
+			$step = InlineAtom::CLOSE === $out[$i]->type ? -1 : 1;
+			for ( $j = $i + $step; $j >= 0 && $j < $n; $j += $step ) {
+				if ( -1 !== $out[$j]->level && InlineAtom::OPEN !== $out[$j]->type && InlineAtom::CLOSE !== $out[$j]->type ) {
+					$near = $out[$j]->level;
+					break;
+				}
+			}
+			$out[$i]->level = $near;
+		}
+		$box->atoms = $out;
+	}
+
 	/** @param array<int,true> $breaks line indexes that must start a new page */
 	private function layoutLines( Box $box, float $x, float $y, float $width, array $breaks ) : float {
 		$atoms = $box->atoms ?? [];
 		$box->lines = [];
 		$style = $box->style;
+		$rtl = null !== $box->bidiLevel ? 1 === $box->bidiLevel : 'rtl' === strtolower( $style->get( 'direction' ) );
 		$align = strtolower( $style->get( 'text-align' ) );
 		$align = match ( $align ) {
-			'start', '-webkit-left', 'left' => 'left',
-			'end', '-webkit-right', 'right' => 'right',
+			'start' => $rtl ? 'right' : 'left',
+			'end' => $rtl ? 'left' : 'right',
+			'-webkit-left', 'left' => 'left',
+			'-webkit-right', 'right' => 'right',
 			'center', '-webkit-center' => 'center',
 			'justify' => 'justify',
-			default => 'left',
+			default => $rtl ? 'right' : 'left',
 		};
 		$indent = $style->length( 'text-indent', $width ) ?? 0.0;
 		$wrap = ! in_array( strtolower( $style->get( 'white-space' ) ), ['nowrap', 'pre'], true );
@@ -118,7 +234,7 @@ trait InlineLayout {
 			}
 			[$lx, $lw] = $this->availableAt( $x, $width, $lineTop, $strutL );
 			if ( $firstLine ) {
-				$lx += $indent;
+				$lx += $rtl ? 0 : $indent; // the indent is on the start side
 				$lw -= $indent;
 			}
 
@@ -259,7 +375,7 @@ trait InlineLayout {
 			if ( $top !== $lineTop ) {
 				$lineTop = $top;
 				[$lx2, $lw2] = $this->availableAt( $x, $width, $lineTop, $height );
-				$lx = $lx2 + ( $firstLine ? $indent : 0 );
+				$lx = $lx2 + ( $firstLine && ! $rtl ? $indent : 0 );
 				$lw = $lw2 - ( $firstLine ? $indent : 0 );
 			}
 
@@ -268,9 +384,11 @@ trait InlineLayout {
 			$offset = 0.0;
 			$extraPerSpace = 0.0;
 			$lineAlign = $isLast && 'justify' === $align ? strtolower( $style->get( 'text-align-last' ) ) : $align;
-			if ( 'auto' === $lineAlign || 'start' === $lineAlign ) {
-				$lineAlign = 'left';
-			}
+			$lineAlign = match ( $lineAlign ) {
+				'auto', 'start' => $rtl ? 'right' : 'left',
+				'end' => $rtl ? 'left' : 'right',
+				default => $lineAlign,
+			};
 			if ( 'justify' === $lineAlign && $free > 0 ) {
 				$spaces = 0;
 				foreach ( $line as $k => $a ) {
@@ -292,7 +410,17 @@ trait InlineLayout {
 			$lb->height = $height;
 			$lb->baseline = $lineTop + $above;
 			$cx = $lx + $offset;
-			foreach ( $line as $k => $a ) {
+			$order = array_keys( $line );
+			if ( null !== $box->bidiLevel ) {
+				// display order (UAX #9 L1, L2): trailing spaces take the paragraph level
+				$levels = [];
+				foreach ( $line as $k => $a ) {
+					$levels[$k] = $k >= $trailing || InlineAtom::BREAK === $a->type ? $box->bidiLevel : $a->level;
+				}
+				$order = Bidi::reorder( $levels );
+			}
+			foreach ( $order as $k ) {
+				$a = $line[$k];
 				if ( InlineAtom::BREAK === $a->type ) {
 					continue;
 				}
@@ -396,19 +524,23 @@ trait InlineLayout {
 		if ( '' === $rest || '' === $part ) {
 			return null;
 		}
-		$make = function ( string $text, bool $breakAfter ) use ( $a, $size, $ls ) : InlineAtom {
-			$n = clone $a;
-			$n->text = $text;
-			$fallbacks = count( $a->runs ) > 1;
-			$n->runs = $fallbacks ? BoxBuilder::splitRuns( $text, $a->runs[0][1], array_map( fn ( $r ) => $r[1], array_slice( $a->runs, 1 ) ) ) : [[$text, $a->runs[0][1]]];
-			$n->width = 0;
-			foreach ( $n->runs as [$t, $f] ) {
-				$n->width += $f->width( $t, $size, $ls );
-			}
-			$n->breakAfter = $breakAfter;
-			return $n;
-		};
-		return [$make( $part, true ), $make( $rest, $a->breakAfter )];
+		return [$this->wordPart( $a, $part, true ), $this->wordPart( $a, $rest, $a->breakAfter )];
+	}
+
+	/** A copy of a word atom holding part of its text. */
+	private function wordPart( InlineAtom $a, string $text, bool $breakAfter ) : InlineAtom {
+		$size = $a->style->fontSize;
+		$ls = $a->style->letterSpacing();
+		$n = clone $a;
+		$n->text = $text;
+		$fallbacks = count( $a->runs ) > 1;
+		$n->runs = $fallbacks ? BoxBuilder::splitRuns( $text, $a->runs[0][1], array_map( fn ( $r ) => $r[1], array_slice( $a->runs, 1 ) ) ) : [[$text, $a->runs[0][1]]];
+		$n->width = 0;
+		foreach ( $n->runs as [$t, $f] ) {
+			$n->width += $f->width( $t, $size, $ls );
+		}
+		$n->breakAfter = $breakAfter;
+		return $n;
 	}
 
 	/** Lay out an atomic inline box and set the atom width (margin box). */

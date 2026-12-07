@@ -5,10 +5,13 @@ declare( strict_types=1 );
 namespace Callismart\PhpPdf\Font;
 
 use Callismart\PhpPdf\Exception\PdfException;
+use Callismart\PhpPdf\Font\OpenType\GlyphBuffer;
+use Callismart\PhpPdf\Font\OpenType\Shaper;
 use Callismart\PhpPdf\Writer\ObjectStore;
 use Callismart\PhpPdf\Writer\PdfName;
 use Callismart\PhpPdf\Writer\PdfReference;
 use Callismart\PhpPdf\Writer\PdfString;
+use Callismart\PhpPdf\Writer\Serializer;
 
 /**
  * An OpenType/TrueType font (.ttf, .otf, .ttc, .woff, .woff2) embedded as a Unicode
@@ -49,10 +52,14 @@ final class TrueTypeFont implements FontInterface {
 	private array $cmap = [];
 	/** @var array<int,int> glyph id => advance width (font units) */
 	private array $advances = [];
-	/** @var array<int,int> glyph id => code point (glyphs used in the document) */
+	/** @var array<int,string> glyph id => the text it stands for (glyphs used in the document) */
 	private array $used = [];
+	/** @var array<string,GlyphBuffer> shaped runs by direction and text */
+	private array $shaped = [];
 	/** @var array<int,array<int,int>> left gid => [right gid => kerning (font units)] */
 	private array $kerning = [];
+
+	private ?Shaper $shaper = null;
 
 	private static int $counter = 0;
 	private string $key;
@@ -424,6 +431,9 @@ final class TrueTypeFont implements FontInterface {
 	}
 
 	public function stringWidth( string $text, float $size ) : float {
+		if ( self::isComplex( $text ) ) {
+			return array_sum( $this->shaped( $text, true )->xAdvance ) * $this->scale * $size / 1000;
+		}
 		$w = 0;
 		$prev = null;
 		foreach ( mb_str_split( $text, 1, 'UTF-8' ) as $ch ) {
@@ -435,6 +445,125 @@ final class TrueTypeFont implements FontInterface {
 			$prev = $gid;
 		}
 		return $w * $this->scale * $size / 1000;
+	}
+
+	/**
+	 * Whether text needs OpenType shaping: right-to-left and cursive
+	 * scripts (Hebrew, Arabic, Syriac, Thaana, NKo ...).
+	 */
+	public static function isComplex( string $text ) : bool {
+		return 1 === preg_match( '/[\x{0590}-\x{08FF}\x{FB1D}-\x{FDFF}\x{FE70}-\x{FEFF}\x{10800}-\x{10FFF}\x{1E800}-\x{1EFFF}]/u', $text );
+	}
+
+	/**
+	 * Shape a run of text with the font's OpenType tables.
+	 *
+	 * @internal glyphs in display order, positions in font units
+	 */
+	public function shape( string $text, bool $rtl = false ) : GlyphBuffer {
+		$this->shaper ??= new Shaper( $this->r->data(), $this->tables, $this->cmap, $this->advances );
+		return $this->shaper->shape( $text, $rtl );
+	}
+
+	private function shaped( string $text, bool $rtl ) : GlyphBuffer {
+		$key = ( $rtl ? 'r' : 'l' ) . $text;
+		if ( ! isset( $this->shaped[$key] ) && count( $this->shaped ) >= 5000 ) {
+			$this->shaped = [];
+		}
+		return $this->shaped[$key] ??= $this->shape( $text, $rtl );
+	}
+
+	/**
+	 * Content stream operators that show a shaped run at the current text
+	 * position: glyphs with their positioning adjustments (TJ) and
+	 * vertical offsets (text rise). $text is in logical order; right-to-left
+	 * runs are drawn reversed.
+	 */
+	public function showShaped( string $text, bool $rtl, float $size ) : string {
+		$b = $this->shaped( $text, $rtl );
+		$chars = mb_str_split( $text, 1, 'UTF-8' );
+		$this->recordClusters( $b, $chars, $rtl );
+
+		$s = $this->scale;
+		$ops = '';
+		$items = '';
+		$hex = '';
+		$rise = 0.0;
+		$pen = 0.0;    // where the glyph should be, 1/1000 em
+		$pdfPen = 0.0; // where the PDF text position is
+		$flush = static function () use ( &$items, &$hex, &$ops ) : void {
+			if ( '' !== $hex ) {
+				$items .= '<' . $hex . '>';
+				$hex = '';
+			}
+			if ( '' !== $items ) {
+				$ops .= '[' . $items . "] TJ\n";
+				$items = '';
+			}
+		};
+		foreach ( $b->glyphs as $k => $gid ) {
+			$y = round( $b->yOffset[$k] * $s * $size / 1000, 3 );
+			if ( $y != $rise ) {
+				$flush();
+				$ops .= Serializer::number( $y ) . " Ts\n";
+				$rise = $y;
+			}
+			$x = $pen + $b->xOffset[$k] * $s;
+			$adjust = round( $x - $pdfPen, 2 );
+			if ( 0.0 != $adjust ) {
+				if ( '' !== $hex ) {
+					$items .= '<' . $hex . '>';
+					$hex = '';
+				}
+				$items .= Serializer::number( -$adjust );
+			}
+			$hex .= sprintf( '%04X', $gid );
+			$pdfPen += $adjust + (int) round( ( $this->advances[$gid] ?? 0 ) * $s ); // widths as written in /W
+			$pen += $b->xAdvance[$k] * $s;
+		}
+		$flush();
+		if ( 0.0 != $rise ) {
+			$ops .= "0 Ts\n";
+		}
+		return $ops;
+	}
+
+	/**
+	 * Remember the text each glyph stands for (for ToUnicode): the first
+	 * glyph of a cluster gets the characters of the cluster.
+	 *
+	 * Right-to-left glyphs are written in display order and text
+	 * extraction reverses them, so the text of a ligature is stored
+	 * reversed too and comes out in logical order.
+	 *
+	 * @param list<string> $chars
+	 */
+	private function recordClusters( GlyphBuffer $b, array $chars, bool $rtl ) : void {
+		$starts = array_unique( $b->clusters );
+		sort( $starts );
+		$text = [];
+		foreach ( $starts as $n => $start ) {
+			$end = $starts[$n + 1] ?? count( $chars );
+			$cluster = array_slice( $chars, $start, $end - $start );
+			$text[$start] = implode( '', $rtl ? array_reverse( $cluster ) : $cluster );
+		}
+		$order = array_keys( $b->clusters );
+		if ( $b->count() > 1 && $b->clusters[0] > $b->clusters[$b->count() - 1] ) {
+			$order = array_reverse( $order ); // right-to-left: visit in logical order
+		}
+		$seen = [];
+		foreach ( $order as $k ) {
+			$gid = $b->glyphs[$k];
+			if ( 0 === $gid ) {
+				continue;
+			}
+			$c = $b->clusters[$k];
+			$t = isset( $seen[$c] ) ? '' : $text[$c];
+			$seen[$c] = true;
+			if ( '' === ( $this->used[$gid] ?? '' ) ) {
+				$this->used[$gid] = $t;
+			}
+		}
 	}
 
 	public function hasKerning() : bool {
@@ -449,7 +578,7 @@ final class TrueTypeFont implements FontInterface {
 			$cp = mb_ord( $ch, 'UTF-8' );
 			$gid = $this->cmap[$cp] ?? 0;
 			if ( 0 !== $gid ) {
-				$this->used[$gid] ??= $cp;
+				$this->used[$gid] ??= $ch;
 			}
 			if ( null !== $prev && isset( $this->kerning[$prev][$gid] ) ) {
 				$parts[] = '<' . $hex . '>';
@@ -602,16 +731,17 @@ final class TrueTypeFont implements FontInterface {
 		], $ref );
 	}
 
-	/** @param array<int,int> $used gid => code point */
+	/** @param array<int,string> $used gid => text */
 	private function toUnicodeCMap( array $used ) : string {
+		$used = array_filter( $used, static fn ( string $t ) : bool => '' !== $t );
 		$out = "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n"
 			. "/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n"
 			. "/CMapName /Adobe-Identity-UCS def\n/CMapType 2 def\n"
 			. "1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n";
 		foreach ( array_chunk( $used, 100, true ) as $chunk ) {
 			$out .= count( $chunk ) . " beginbfchar\n";
-			foreach ( $chunk as $gid => $cp ) {
-				$out .= sprintf( '<%04X> <%s>', $gid, strtoupper( bin2hex( mb_convert_encoding( mb_chr( $cp, 'UTF-8' ), 'UTF-16BE', 'UTF-8' ) ) ) ) . "\n";
+			foreach ( $chunk as $gid => $text ) {
+				$out .= sprintf( '<%04X> <%s>', $gid, strtoupper( bin2hex( mb_convert_encoding( $text, 'UTF-16BE', 'UTF-8' ) ) ) ) . "\n";
 			}
 			$out .= "endbfchar\n";
 		}

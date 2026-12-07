@@ -36,8 +36,8 @@ h5 { font-size: 0.83em; margin: 1.67em 0; font-weight: bold; break-after: avoid;
 h6 { font-size: 0.67em; margin: 2.33em 0; font-weight: bold; break-after: avoid; }
 p, dl, multicol { margin: 1em 0; }
 blockquote, figure { margin: 1em 40px; }
-dd { margin-left: 40px; }
-ul, ol, menu, dir { margin: 1em 0; padding-left: 40px; }
+dd { margin-inline-start: 40px; }
+ul, ol, menu, dir { margin: 1em 0; padding-inline-start: 40px; }
 ul, menu, dir { list-style-type: disc; }
 ol { list-style-type: decimal; }
 ul ul, ol ul, ul ol, ol ol { margin-top: 0; margin-bottom: 0; }
@@ -66,5 +66,9 @@ button { padding: 1px 6px; background-color: #efefef; }
 q::before { content: "\201C"; }
 q::after { content: "\201D"; }
 br { display: inline; }
+[dir="rtl" i] { direction: rtl; unicode-bidi: isolate; }
+[dir="ltr" i] { direction: ltr; unicode-bidi: isolate; }
+[dir="auto" i], bdi { unicode-bidi: isolate; }
+bdo { unicode-bidi: isolate-override; }
 CSS;
 }

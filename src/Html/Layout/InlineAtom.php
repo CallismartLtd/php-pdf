@@ -34,6 +34,10 @@ final class InlineAtom {
 	public float $descent = 0;
 	/** Placeholder like {{page}} to replace at paint time. */
 	public bool $dynamic = false;
+	/** Bidi embedding level: odd levels are drawn right to left. */
+	public int $level = 0;
+	/** Directional formatting characters an inline element opens or closes (unicode-bidi). */
+	public string $bidi = '';
 
 	public function __construct( public readonly int $type, public readonly ComputedStyle $style ) {}
 }

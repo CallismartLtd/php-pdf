@@ -6,7 +6,9 @@ namespace Callismart\PhpPdf\Graphics;
 
 use Callismart\PhpPdf\Color;
 use Callismart\PhpPdf\Font\FontFace;
+use Callismart\PhpPdf\Font\TrueTypeFont;
 use Callismart\PhpPdf\Image\Image;
+use Callismart\PhpPdf\Text\Bidi;
 use Callismart\PhpPdf\Writer\Serializer;
 
 /**
@@ -315,6 +317,12 @@ final class Canvas {
 
 	/**
 	 * Draw a single line of text with its baseline at $baseline.
+	 *
+	 * Text is given in logical order. With $rtl null, right-to-left text
+	 * is reordered with the Unicode bidirectional algorithm; true or false
+	 * draws one run in that direction (already resolved by the caller).
+	 * Arabic, Hebrew and other complex scripts are shaped with the font's
+	 * OpenType tables.
 	 */
 	public function text(
 		float $x,
@@ -325,22 +333,40 @@ final class Canvas {
 		?Color $color = null,
 		float $letterSpacing = 0.0,
 		float $horizontalScale = 100.0,
+		?bool $rtl = null,
 	) : self {
 		if ( '' === $text ) {
 			return $this;
 		}
+		if ( null === $rtl ) {
+			if ( ! Bidi::hasRtl( $text ) ) {
+				$rtl = false;
+			} else {
+				foreach ( Bidi::visualRuns( $text ) as $run ) {
+					$this->text( $x, $baseline, $run['text'], $face, $size, $color, $letterSpacing, $horizontalScale, 1 === $run['level'] % 2 );
+					$x += $face->width( $run['text'], $size, $letterSpacing ) * $horizontalScale / 100;
+				}
+				return $this;
+			}
+		}
+		$shaped = $face->shapes( $text ) || ( $rtl && $face->font instanceof TrueTypeFont );
 		$name = $this->use( $this->resources->font( $face->font ) );
 		$ops = "BT\n/{$name} " . self::n( $size ) . " Tf\n";
 		if ( null !== $color ) {
 			$ops .= $color->operator( false ) . "\n";
 		}
 		$skew = $face->syntheticItalic ? 0.21 : 0;
+		if ( $shaped ) {
+			$letterSpacing = 0.0; // spacing would break joins and mark positions
+		}
 		if ( $face->syntheticBold ) {
 			$ops .= "2 Tr\n" . self::n( $size * 0.03 ) . " w\n";
 			if ( null !== $color ) {
 				$ops .= $color->operator( true ) . "\n";
 			}
-			$letterSpacing += $size * 0.02;
+			if ( ! $shaped ) {
+				$letterSpacing += $size * 0.02;
+			}
 		}
 		if ( 0.0 != $letterSpacing ) {
 			$ops .= self::n( $letterSpacing ) . " Tc\n";
@@ -349,14 +375,24 @@ final class Canvas {
 			$ops .= self::n( $horizontalScale ) . " Tz\n";
 		}
 		$ops .= '1 0 ' . self::n( $skew ) . ' 1 ' . self::n( $x ) . ' ' . self::n( $this->y( $baseline ) ) . " Tm\n";
-		$encoded = $face->font->encode( $text );
-		$ops .= $encoded . ( '[' === $encoded[0] ? " TJ\n" : " Tj\n" );
+		if ( $shaped ) {
+			/** @var TrueTypeFont $font */
+			$font = $face->font;
+			$ops .= $font->showShaped( $text, $rtl, $size );
+		} else {
+			$encoded = $face->font->encode( $rtl ? self::reverse( Bidi::mirrorString( $text ) ) : $text );
+			$ops .= $encoded . ( '[' === $encoded[0] ? " TJ\n" : " Tj\n" );
+		}
 		$this->setAlpha( $this->groupAlpha * ( $color?->alpha ?? 1.0 ), $this->groupAlpha * ( $color?->alpha ?? 1.0 ) );
 		// Tr, Tc, Tz, line width and stroke colour belong to the graphics
 		// state and outlive ET, so isolate them from following drawing.
 		$isolate = $face->syntheticBold || 0.0 != $letterSpacing || 100.0 != $horizontalScale;
 		$this->ops .= $isolate ? "q\n" . $ops . "ET\nQ\n" : $ops . "ET\n";
 		return $this;
+	}
+
+	private static function reverse( string $text ) : string {
+		return implode( '', array_reverse( mb_str_split( $text, 1, 'UTF-8' ) ) );
 	}
 
 	// ------------------------------------------------------------------

@@ -5,12 +5,14 @@ declare( strict_types=1 );
 namespace Callismart\PhpPdf;
 
 use Callismart\PhpPdf\Barcode\Barcode;
+use Callismart\PhpPdf\Exception\PdfException;
 use Callismart\PhpPdf\Font\FontFace;
 use Callismart\PhpPdf\Graphics\Canvas;
 use Callismart\PhpPdf\Graphics\Gradient;
 use Callismart\PhpPdf\Graphics\TextWrapper;
 use Callismart\PhpPdf\Image\Image;
 use Callismart\PhpPdf\Svg\SvgImage;
+use Callismart\PhpPdf\Text\Bidi;
 
 /**
  * A page with a fluent drawing API.
@@ -33,6 +35,8 @@ final class Page {
 	private Color $strokeColor;
 	private float $lineHeight = 1.25;
 	private float $letterSpacing = 0;
+	/** Base direction of text: 0 left-to-right, 1 right-to-left, null from the text itself. */
+	private ?int $direction = null;
 	private float $cursorY;
 
 	/** @param array{float,float,float,float} $margins top, right, bottom, left in points */
@@ -225,6 +229,24 @@ final class Page {
 		return $this;
 	}
 
+	/**
+	 * Base direction for text: 'ltr', 'rtl', or 'auto' (the default) to
+	 * take it from the first strong character of each paragraph.
+	 *
+	 * Right-to-left and mixed text is always reordered with the Unicode
+	 * bidirectional algorithm; the base direction decides the order of
+	 * the runs and what 'start' and 'end' alignment mean.
+	 */
+	public function direction( string $direction ) : self {
+		$this->direction = match ( strtolower( $direction ) ) {
+			'ltr' => 0,
+			'rtl' => 1,
+			'auto' => null,
+			default => throw new PdfException( "Unknown text direction '{$direction}'" ),
+		};
+		return $this;
+	}
+
 	public function face() : FontFace {
 		return $this->document->fonts()->resolve( $this->fontFamily, $this->fontWeight, $this->fontStyle );
 	}
@@ -241,19 +263,53 @@ final class Page {
 	/**
 	 * Draw a single line of text. $y is the top of the line box.
 	 *
-	 * @param 'left'|'center'|'right' $align alignment relative to $x
+	 * @param 'left'|'center'|'right'|'start'|'end' $align alignment relative to $x
+	 *        ('start' is left for left-to-right text, right for right-to-left text)
 	 */
 	public function text( float $x, float $y, string $text, string $align = 'left' ) : self {
 		$face = $this->face();
 		$size = $this->fontSize;
-		$w = $face->width( $text, $size, $this->letterSpacing );
+		$level = $this->levelOf( $text );
+		$w = $this->measure( $text, $face, $size );
 		$xPt = $this->pt( $x );
-		$xPt -= match ( $align ) {
+		$xPt -= match ( self::physicalAlign( $align, $level ) ) {
 			'center' => $w / 2, 'right' => $w, default => 0
 		};
 		$baseline = $this->pt( $y ) + $this->baselineOffset( $face, $size );
-		$this->drawRun( $xPt, $baseline, $text, $face, $size );
+		$this->drawRun( $xPt, $baseline, $text, $face, $size, $level );
 		return $this;
+	}
+
+	/** Width of text in points, measured with the fonts it will be drawn with. */
+	private function measure( string $text, FontFace $face, float $size ) : float {
+		$fallbacks = $this->document->fonts()->fallbackFaces( $this->fontWeight, $this->fontStyle );
+		if ( ! $fallbacks ) {
+			return $face->width( $text, $size, $this->letterSpacing );
+		}
+		$w = 0.0;
+		foreach ( self::splitByFont( $text, $face, $fallbacks ) as [$piece, $pieceFace] ) {
+			$w += $pieceFace->width( $piece, $size, $this->letterSpacing );
+		}
+		return $w;
+	}
+
+	/** Paragraph level of a text: the page direction, or from its first strong character. */
+	private function levelOf( string $text ) : int {
+		if ( null !== $this->direction ) {
+			return $this->direction;
+		}
+		if ( ! Bidi::hasRtl( $text ) ) {
+			return 0;
+		}
+		return Bidi::paragraphLevel( array_map( static fn ( string $c ) : int => mb_ord( $c, 'UTF-8' ), mb_str_split( $text, 1, 'UTF-8' ) ) );
+	}
+
+	private static function physicalAlign( string $align, int $level ) : string {
+		return match ( $align ) {
+			'start' => 1 === $level ? 'right' : 'left',
+			'end' => 1 === $level ? 'left' : 'right',
+			default => $align,
+		};
 	}
 
 	private function baselineOffset( FontFace $face, float $size ) : float {
@@ -263,16 +319,21 @@ final class Page {
 		return ( $lh - ( $asc + $desc ) ) / 2 + $asc;
 	}
 
-	private function drawRun( float $x, float $baseline, string $text, FontFace $face, float $size ) : void {
+	/**
+	 * Draw one line of text in logical order: reorder it into directional
+	 * runs, then draw each run with the fonts that have its characters.
+	 */
+	private function drawRun( float $x, float $baseline, string $text, FontFace $face, float $size, int $level = 0 ) : void {
+		$runs = 0 === $level && ! Bidi::hasRtl( $text ) ? [['text' => $text, 'level' => 0]] : Bidi::visualRuns( $text, $level );
 		// Character-level fallback to other fonts when glyphs are missing.
 		$fallbacks = $this->document->fonts()->fallbackFaces( $this->fontWeight, $this->fontStyle );
-		if ( ! $fallbacks ) {
-			$this->canvas->text( $x, $baseline, $text, $face, $size, $this->textColor, $this->letterSpacing );
-			return;
-		}
-		foreach ( self::splitByFont( $text, $face, $fallbacks ) as [$run, $runFace] ) {
-			$this->canvas->text( $x, $baseline, $run, $runFace, $size, $this->textColor, $this->letterSpacing );
-			$x += $runFace->width( $run, $size, $this->letterSpacing );
+		foreach ( $runs as $run ) {
+			$rtl = 1 === $run['level'] % 2;
+			$pieces = $fallbacks ? self::splitByFont( $run['text'], $face, $fallbacks ) : [[$run['text'], $face]];
+			foreach ( $rtl ? array_reverse( $pieces ) : $pieces as [$piece, $pieceFace] ) {
+				$this->canvas->text( $x, $baseline, $piece, $pieceFace, $size, $this->textColor, $this->letterSpacing, 100.0, $rtl );
+				$x += $pieceFace->width( $piece, $size, $this->letterSpacing );
+			}
 		}
 	}
 
@@ -313,45 +374,72 @@ final class Page {
 	 * bottom of the block.
 	 *
 	 * @param float|null $y top of the block; defaults to the current cursor
-	 * @param 'left'|'center'|'right'|'justify' $align
+	 * @param 'left'|'center'|'right'|'justify'|'start'|'end' $align
+	 *        ('start' is left for left-to-right paragraphs, right for right-to-left ones)
 	 */
-	public function textBox( float $x, ?float $y, float $width, string $text, string $align = 'left' ) : self {
+	public function textBox( float $x, ?float $y, float $width, string $text, string $align = 'start' ) : self {
 		$face = $this->face();
 		$size = $this->fontSize;
 		$wPt = $this->pt( $width );
 		$xPt = $this->pt( $x );
 		$top = null === $y ? $this->cursorY : $this->pt( $y );
 		$lh = $size * $this->lineHeight;
-		$lines = TextWrapper::wrap( $text, $face, $size, $wPt, $this->letterSpacing );
 		$offset = $this->baselineOffset( $face, $size );
-		$count = count( $lines );
-		foreach ( $lines as $i => $line ) {
-			$baseline = $top + $i * $lh + $offset;
-			$lw = $face->width( $line, $size, $this->letterSpacing );
-			if ( 'justify' === $align && $i < $count - 1 && str_contains( $line, ' ' ) ) {
-				$words = explode( ' ', $line );
-				$wordsW = array_sum( array_map( fn ( $w ) => $face->width( $w, $size, $this->letterSpacing ), $words ) );
-				$gap = ( $wPt - $wordsW ) / ( count( $words ) - 1 );
-				$cx = $xPt;
-				foreach ( $words as $word ) {
-					$this->drawRun( $cx, $baseline, $word, $face, $size );
-					$cx += $face->width( $word, $size, $this->letterSpacing ) + $gap;
+		$i = 0;
+		foreach ( preg_split( '/\r\n|\r|\n/', $text ) ?: [] as $paragraph ) {
+			$level = $this->levelOf( $paragraph );
+			$lines = TextWrapper::wrap( $paragraph, $face, $size, $wPt, $this->letterSpacing, fn ( string $t ) : float => $this->measure( $t, $face, $size ) );
+			$count = count( $lines );
+			foreach ( $lines as $n => $line ) {
+				$baseline = $top + $i++ * $lh + $offset;
+				if ( 'justify' === $align && $n < $count - 1 && str_contains( $line, ' ' ) ) {
+					$this->justifyLine( $xPt, $baseline, $wPt, $line, $face, $size, $level );
+					continue;
 				}
-				continue;
+				$lineAlign = self::physicalAlign( 'justify' === $align ? 'start' : $align, $level );
+				$lw = $this->measure( $line, $face, $size );
+				$dx = match ( $lineAlign ) {
+					'center' => ( $wPt - $lw ) / 2, 'right' => $wPt - $lw, default => 0
+				};
+				$this->drawRun( $xPt + $dx, $baseline, $line, $face, $size, $level );
 			}
-			$dx = match ( $align ) {
-				'center' => ( $wPt - $lw ) / 2, 'right' => $wPt - $lw, default => 0
-			};
-			$this->drawRun( $xPt + $dx, $baseline, $line, $face, $size );
 		}
-		$this->cursorY = $top + $count * $lh;
+		$this->cursorY = $top + $i * $lh;
 		return $this;
+	}
+
+	/** Draw a line stretched to the column width by widening its spaces. */
+	private function justifyLine( float $x, float $baseline, float $width, string $line, FontFace $face, float $size, int $level ) : void {
+		$runs = 0 === $level && ! Bidi::hasRtl( $line ) ? [['text' => $line, 'level' => 0]] : Bidi::visualRuns( $line, $level );
+		// words and spaces in display order
+		$tokens = [];
+		foreach ( $runs as $run ) {
+			$parts = preg_split( '/( )/', $run['text'], -1, PREG_SPLIT_DELIM_CAPTURE | PREG_SPLIT_NO_EMPTY ) ?: [];
+			$rtl = 1 === $run['level'] % 2;
+			foreach ( $rtl ? array_reverse( $parts ) : $parts as $part ) {
+				$tokens[] = [$part, $run['level']];
+			}
+		}
+		$spaces = 0;
+		$natural = 0.0;
+		foreach ( $tokens as [$part] ) {
+			$natural += $this->measure( $part, $face, $size );
+			$spaces += ' ' === $part ? 1 : 0;
+		}
+		$extra = $spaces > 0 ? ( $width - $natural ) / $spaces : 0.0;
+		foreach ( $tokens as [$part, $partLevel] ) {
+			$w = $this->measure( $part, $face, $size );
+			if ( ' ' !== $part ) {
+				$this->drawRun( $x, $baseline, $part, $face, $size, $partLevel % 2 );
+			}
+			$x += $w + ( ' ' === $part ? $extra : 0 );
+		}
 	}
 
 	/**
 	 * Flowing paragraph between the page margins starting at the cursor.
 	 */
-	public function paragraph( string $text, string $align = 'left', float $spaceAfter = 0 ) : self {
+	public function paragraph( string $text, string $align = 'start', float $spaceAfter = 0 ) : self {
 		$this->textBox( $this->fromPt( $this->margins[3] ), null, $this->contentWidth(), $text, $align );
 		$this->cursorY += $this->pt( $spaceAfter );
 		return $this;

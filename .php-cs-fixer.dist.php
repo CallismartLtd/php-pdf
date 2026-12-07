@@ -12,6 +12,7 @@
 $finder = PhpCsFixer\Finder::create()
 	->in( __DIR__ )
 	->exclude( [ 'vendor' ] )
+	->notPath( 'src/Text/Data/unicode.php' )
 	->name( '*.php' );
 
 return ( new PhpCsFixer\Config() )

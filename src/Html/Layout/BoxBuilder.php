@@ -58,8 +58,9 @@ final class BoxBuilder {
 
 	/** @return list<FontFace> */
 	private function fallbacks( ComputedStyle $style ) : array {
-		$key = $style->fontWeight() . $style->fontStyle();
-		return $this->fallbackCache[$key] ??= $this->fonts->fallbackFaces( $style->fontWeight(), $style->fontStyle() );
+		$families = $style->fontFamilies();
+		$key = $style->fontWeight() . $style->fontStyle() . '|' . implode( ',', $families );
+		return $this->fallbackCache[$key] ??= $this->fonts->fallbackFaces( $style->fontWeight(), $style->fontStyle(), $families );
 	}
 
 	/** Build the root box for the <html> element. */
@@ -288,11 +289,13 @@ final class BoxBuilder {
 			}
 			if ( 'inline' === $display && ! in_array( $tag, ['img', 'svg', 'barcode', 'input', 'select', 'textarea', 'button'], true ) ) {
 				$span = $this->span( $node, $cs );
-				if ( $span->startWidth() > 0 ) {
+				[$bidiOpen, $bidiClose] = self::bidiControls( $cs, $node );
+				if ( $span->startWidth() > 0 || '' !== $bidiOpen ) {
 					$open = new InlineAtom( InlineAtom::OPEN, $cs );
 					$open->span = $span;
 					$open->width = $span->startWidth();
 					$open->spans = [...$spans, $span];
+					$open->bidi = $bidiOpen;
 					$acc->atoms[] = $open;
 				}
 				$inner = [...$spans, $span];
@@ -301,11 +304,12 @@ final class BoxBuilder {
 				$this->walk( $acc, $node, $cs, $inner );
 				$this->pseudo( $acc, $node, $cs, 'after', $inner );
 				$this->counters->leave();
-				if ( $span->endWidth() > 0 ) {
+				if ( $span->endWidth() > 0 || '' !== $bidiClose ) {
 					$close = new InlineAtom( InlineAtom::CLOSE, $cs );
 					$close->span = $span;
 					$close->width = $span->endWidth();
 					$close->spans = $inner;
+					$close->bidi = $bidiClose;
 					$acc->atoms[] = $close;
 				}
 				continue;
@@ -327,6 +331,26 @@ final class BoxBuilder {
 			$acc->atoms[] = $atom;
 			$acc->space = false;
 		}
+	}
+
+	/**
+	 * Directional formatting characters that open and close an inline
+	 * element for its unicode-bidi value (CSS Writing Modes, 2.4.2).
+	 *
+	 * @return array{string,string}
+	 */
+	private static function bidiControls( ComputedStyle $cs, \DOMElement $el ) : array {
+		$rtl = 'rtl' === strtolower( $cs->get( 'direction' ) );
+		$isolate = $rtl ? "\u{2067}" : "\u{2066}"; // RLI / LRI
+		$override = $rtl ? "\u{202E}" : "\u{202D}"; // RLO / LRO
+		return match ( strtolower( $cs->get( 'unicode-bidi' ) ) ) {
+			'embed' => [$rtl ? "\u{202B}" : "\u{202A}", "\u{202C}"],
+			'isolate' => [$isolate, "\u{2069}"],
+			'bidi-override' => [$override, "\u{202C}"],
+			'isolate-override' => [$isolate . $override, "\u{202C}\u{2069}"],
+			'plaintext' => ["\u{2068}", "\u{2069}"], // FSI
+			default => ['', ''],
+		};
 	}
 
 	private function span( \DOMElement $el, ComputedStyle $cs ) : InlineSpan {
