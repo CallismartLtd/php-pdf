@@ -231,9 +231,15 @@ HTML can be called more than once. Each call starts on a new page.
 Content is laid out as one continuous flow and then split into pages.
 - Lines, table rows, images and other unbreakable boxes are never cut in half.
   They move to the next page.
-- Table `<thead>` rows repeat on every page the table spans.
+- A table row taller than a whole page is split, with its cells continuing
+  on the next page.
+- Table `<thead>` rows repeat at the top of every page the table spans, and
+  `<tfoot>` rows at the bottom.
 - `break-before`, `break-after` and the legacy `page-break-*` properties force
-  page breaks.
+  page breaks. `left`, `right`, `recto` and `verso` start the content on that
+  side, inserting a blank page when needed. Page 1 is a right-hand page.
+- `orphans` and `widows` (default 2) control how many lines of a paragraph
+  may be left alone at the bottom or top of a page.
 - `break-inside: avoid` keeps a block together when it fits on a page.
 - Headings are kept with the content that follows them.
 - `position: fixed` elements repeat on every page, which suits letterheads
@@ -256,6 +262,42 @@ All 16 margin boxes are supported (`@top-left-corner` … `@bottom-right-corner`
 `@left-top` … `@right-bottom`). Running elements (`position: running(name)`
 plus `element(name)`) let a margin box show styled HTML that is defined in the
 document, including images.
+
+Page selectors give some pages their own size, margins, background and
+margin boxes:
+
+```css
+@page :first { margin-top: 60mm; @top-left { content: none } }   /* a cover page */
+@page :left  { margin-left: 25mm; margin-right: 15mm }           /* mirrored for binding */
+@page :right { margin-left: 15mm; margin-right: 25mm }
+@page :blank { @top-center { content: "This page is intentionally left blank" } }
+h1 { break-before: right }                                       /* chapters start on the right */
+```
+
+`:first` is the first page of each `html()` call. `:blank` applies to pages
+left empty by a `left`/`right` break. Precedence follows the spec:
+`:first`/`:blank` override `:left`/`:right`, which override a plain `@page`.
+The content keeps one width on every page: the narrowest of the page
+variants.
+
+### Counters
+
+Number headings, figures and nested lists with CSS counters:
+
+```css
+body      { counter-reset: chapter }
+h1        { counter-increment: chapter; counter-reset: section }
+h1::before{ content: "Chapter " counter(chapter, upper-roman) ". " }
+h2        { counter-increment: section }
+h2::before{ content: counter(chapter) "." counter(section) " " }
+ol        { counter-reset: item; list-style: none }
+li        { counter-increment: item }
+li::before{ content: counters(item, ".") " " }                   /* 1, 1.1, 1.2, 2 … */
+```
+
+`counter-reset`, `counter-set` and `counter-increment` are supported. Values
+can be formatted with any `list-style-type`. In margin boxes only
+`counter(page)` and `counter(pages)` are available.
 
 ### Metadata from HTML
 
@@ -557,7 +599,7 @@ follow the cascade specification.
 | Rule | Support |
 |---|---|
 | `@media` | `print`, `screen`, `all`, `and`/`not`/`only`, comma lists; `width`, `height` (with `min-`/`max-`) and `orientation`, evaluated against the page content area |
-| `@page` | `size`, `margin`, `background`, 16 margin boxes |
+| `@page` | `size`, `margin`, `background`, 16 margin boxes, `:first`, `:left`, `:right`, `:blank` |
 | `@font-face` | `font-family`, `src` (`url()`, `local()`, `format()`), `font-weight`, `font-style` |
 | `@import` | local and (if allowed) remote, with media queries |
 | `@supports` | evaluated against supported properties |
@@ -587,10 +629,10 @@ follow the cascade specification.
 | Tables | `border-collapse`, `border-spacing`, `table-layout` (auto, fixed), `caption-side`, `vertical-align`, `colspan`, `rowspan`, `<col>` widths |
 | Text | `font-*`, `font` shorthand, `line-height`, `color`, `text-align` (incl. `justify`), `text-align-last`, `text-indent`, `text-transform`, `text-decoration` (line, style, colour, thickness), `text-shadow`, `letter-spacing`, `word-spacing`, `white-space` (all values), `word-break`, `overflow-wrap`, `vertical-align` (sub, super, top, middle, bottom, lengths) |
 | Backgrounds | `background` shorthand, `background-color`, `background-image` (`url()`, `linear-gradient()`, `radial-gradient()`, multiple layers), `background-size` (`cover`, `contain`, lengths), `background-position`, `background-repeat` |
-| Effects | `opacity`, `box-shadow` (offset, blur approximated, spread, multiple), `visibility` |
+| Effects | `opacity`, `box-shadow` (offset, blur approximated, spread, multiple), `visibility`, `transform` (2D: `translate`, `scale`, `rotate`, `skew`, `matrix`) with `transform-origin` |
 | Lists | `list-style-type` (disc, circle, square, decimal, decimal-leading-zero, lower/upper-alpha, lower/upper-roman, lower-greek, none), `list-style-position`, `<ol start>`, `<li value>`, `reversed` |
-| Generated content | `content` with strings, `attr()`, `open-quote`/`close-quote`, `counter(page)`, `counter(pages)` |
-| Paged media | `break-before/after/inside`, `page-break-*`, `@page`, margin boxes, running elements |
+| Generated content | `content` with strings, `attr()`, `open-quote`/`close-quote`, `counter()`, `counters()`, `counter(page)`, `counter(pages)`; `counter-reset`, `counter-set`, `counter-increment` |
+| Paged media | `break-before/after/inside` (incl. `left`/`right`/`recto`/`verso`), `page-break-*`, `orphans`, `widows`, `@page` with page selectors, margin boxes, running elements |
 | Images | `object-fit`, `object-position` |
 
 ### HTML elements
@@ -615,14 +657,16 @@ These are the honest gaps, so you can decide before you build on it:
 - **No SVG**, neither in `<img>` nor inline `<svg>`. Rasterise it to PNG
   first.
 - **No WOFF/WOFF2 fonts.** Use the TTF/OTF originals.
-- **Not yet supported in CSS:** `transform`, multi-column layout
-  (`column-count`), custom counters (`counter-reset` / `counter-increment`),
-  `@page :first/:left/:right` selectors, `orphans`/`widows`,
-  repeating `<tfoot>`, `:nth-child(… of S)`,
+- **Not yet supported in CSS:** multi-column layout (`column-count`), 3D
+  transforms, named pages (`page: chapter`), page-based counters in margin
+  boxes such as `string-set` or `counter(chapter)`, `:nth-child(… of S)`,
   `hyphens: auto`, `text-overflow`, `outline`, `filter`, and blend modes.
+- **Transforms** affect painting only, as in browsers: link areas are not
+  transformed with their content.
 - **Grid:** explicit placement and spans work. Named areas
   (`grid-template-areas`) and dense auto-placement do not.
-- **Tables:** rows taller than a page are moved, not split.
+- **Tables:** while a single row is split across pages, the header is not
+  repeated on the pages it continues onto.
 - **No encryption, digital signatures, forms (AcroForm) or PDF/A output**
   yet. The writer is designed to allow them later.
 
