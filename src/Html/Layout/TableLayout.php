@@ -7,7 +7,8 @@ namespace Callismart\PhpPdf\Html\Layout;
 /**
  * Table layout: automatic and fixed column sizing, colspan/rowspan,
  * border-spacing, collapsed borders, captions, vertical alignment in cells,
- * rows kept whole across pages and repeated header rows (thead).
+ * rows kept whole across pages and repeated header and footer rows
+ * (thead, tfoot).
  *
  * @internal used by LayoutEngine
  */
@@ -16,7 +17,7 @@ trait TableLayout {
 	private ?\WeakMap $tableGrids = null;
 
 	/**
-	 * @return array{rows:list<array{row:Box,group:Box,header:bool}>,cells:list<array{cell:Box,r:int,c:int}>,cols:int}
+	 * @return array{rows:list<array{row:Box,group:Box,header:bool,footer:bool}>,cells:list<array{cell:Box,r:int,c:int}>,cols:int}
 	 */
 	private function tableGrid( Box $table ) : array {
 		$this->tableGrids ??= new \WeakMap();
@@ -33,7 +34,7 @@ trait TableLayout {
 				continue;
 			}
 			foreach ( $group->children as $row ) {
-				$rows[] = ['row' => $row, 'group' => $group, 'header' => $group->headerGroup];
+				$rows[] = ['row' => $row, 'group' => $group, 'header' => $group->headerGroup, 'footer' => $group->footerGroup];
 				$c = 0;
 				foreach ( $row->children as $cell ) {
 					while ( isset( $occupied[$r][$c] ) ) {
@@ -343,15 +344,19 @@ trait TableLayout {
 		}
 
 		$headerRows = [];
+		$footerRows = [];
 		foreach ( $grid['rows'] as $r => $info ) {
 			if ( $info['header'] ) {
 				$headerRows[] = $r;
+			} elseif ( $info['footer'] ) {
+				$footerRows[] = $r;
 			}
 		}
-		$headerHeight = 0.0;
-		foreach ( $headerRows as $r ) {
-			$headerHeight += $rowH[$r] + $vs;
+		$footerHeight = 0.0;
+		foreach ( $footerRows as $r ) {
+			$footerHeight += $rowH[$r] + $vs;
 		}
+		$bodyPlaced = false;
 
 		$cursor += $vs;
 		$rowTop = [];
@@ -360,11 +365,23 @@ trait TableLayout {
 			$top = $cursor;
 			// Keep a row together with rowspan partners where possible
 			$blockH = $rowH[$r];
+			$isFooter = $grid['rows'][$r]['footer'];
+			$isBody = ! $isFooter && ! $grid['rows'][$r]['header'];
+			if ( $isFooter && $r === $footerRows[0] ) {
+				$blockH = $footerHeight - $vs; // keep the footer rows together
+			} elseif ( $isBody && $footerRows ) {
+				$blockH += $footerHeight; // leave room for a repeated footer
+			}
 			$top = $this->fit( $top, $blockH );
 			$newPage = $this->paginating() && $this->pageIndex( $top ) > $lastPage;
-			if ( $newPage && $headerRows && ! $grid['rows'][$r]['header'] && $r > max( $headerRows ) ) {
-				$top = $this->placeRepeatedHeader( $table, $grid, $headerRows, $rowH, $colX, $x, $top, $vs, $hs, $colW );
+			if ( $newPage && $isBody && $bodyPlaced && $footerRows ) {
+				// Close the previous page with a copy of the footer rows.
+				$this->placeRepeatedRows( $table, $grid, $footerRows, $rowH, $colX, $x, $cursor, $vs, $hs, $colW );
 			}
+			if ( $newPage && $headerRows && ! $grid['rows'][$r]['header'] && $r > max( $headerRows ) ) {
+				$top = $this->placeRepeatedRows( $table, $grid, $headerRows, $rowH, $colX, $x, $top, $vs, $hs, $colW );
+			}
+			$bodyPlaced = $bodyPlaced || $isBody;
 			$rowTop[$r] = $top;
 			$tall = $this->paginating() && $blockH > $this->pageHeight;
 			foreach ( $byRow[$r] ?? [] as $e ) {
@@ -452,15 +469,16 @@ trait TableLayout {
 	}
 
 	/**
-	 * Lay out copies of the header rows at the top of a new page.
+	 * Lay out copies of header rows at the top of a new page, or of footer
+	 * rows at the bottom of the previous one.
 	 *
-	 * @param list<int> $headerRows
+	 * @param list<int> $rows
 	 * @param list<float> $rowH
 	 * @param list<float> $colX
 	 * @param list<float> $colW
 	 */
-	private function placeRepeatedHeader( Box $table, array $grid, array $headerRows, array $rowH, array $colX, float $x, float $top, float $vs, float $hs, array $colW ) : float {
-		foreach ( $headerRows as $r ) {
+	private function placeRepeatedRows( Box $table, array $grid, array $rows, array $rowH, array $colX, float $x, float $top, float $vs, float $hs, array $colW ) : float {
+		foreach ( $rows as $r ) {
 			$original = $grid['rows'][$r]['row'];
 			$clone = $original->deepClone();
 			$c = 0;

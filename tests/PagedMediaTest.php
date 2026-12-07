@@ -112,4 +112,36 @@ final class PagedMediaTest extends TestCase {
 		$this->assertSame( 'aa', \Callismart\PhpPdf\Html\Layout\Counters::format( 27, 'lower-alpha' ) );
 		$this->assertSame( '07', \Callismart\PhpPdf\Html\Layout\Counters::format( 7, 'decimal-leading-zero' ) );
 	}
+
+	/**
+	 * Lines per page for a 5-line paragraph after a spacer that leaves
+	 * room for $fit lines on the first page (A6, 20pt margins and lines).
+	 *
+	 * @return list<int>
+	 */
+	private function linesPerPage( int $fit, string $css = '' ) : array {
+		$contentHeight = 419.53 - 40;
+		$spacer = $contentHeight - 20 * $fit;
+		$html = "<style>@page { size: A6; margin: 20pt } body { font: 12pt/20pt Helvetica } {$css}</style>"
+			. "<div style='height: {$spacer}pt'></div><p style='margin: 0'>L1<br>L2<br>L3<br>L4<br>L5</p>";
+		$doc = Document::fromHtml( $html )->setCompression( false );
+		preg_match_all( '/\((L\d)\) Tj/', $doc->output(), $all );
+		$counts = [];
+		foreach ( $doc->pages() as $page ) {
+			$counts[] = substr_count( $page->mainCanvas()->content(), ') Tj' );
+		}
+		$this->assertSame( 5, count( $all[1] ) );
+		return array_values( array_filter( $counts ) );
+	}
+
+	public function testOrphansMoveTheWholeParagraph() : void {
+		$this->assertSame( [5], $this->linesPerPage( 1 ) );
+	}
+
+	public function testWidowsPullLinesToTheNextPage() : void {
+		$this->assertSame( [3, 2], $this->linesPerPage( 4 ) );
+		$this->assertSame( [3, 2], $this->linesPerPage( 3 ) );
+		$this->assertSame( [4, 1], $this->linesPerPage( 4, 'p { widows: 1 }' ) );
+		$this->assertSame( [2, 3], $this->linesPerPage( 4, 'p { widows: 3 }' ) );
+	}
 }

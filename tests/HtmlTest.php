@@ -51,6 +51,24 @@ final class HtmlTest extends TestCase {
 		}
 	}
 
+	public function testTableFooterRepeatsOnEveryPage() : void {
+		$rows = str_repeat( '<tr><td>cell</td><td>value</td></tr>', 120 );
+		$doc = Document::fromHtml( "<table><tfoot><tr><td>FOOT</td><td>F2</td></tr></tfoot><thead><tr><th>HEAD</th><th>H2</th></tr></thead><tbody>{$rows}</tbody></table><p>AFTER</p>" );
+		$this->assertGreaterThan( 1, $doc->pageCount() );
+		$text = $this->pdftotext( $doc->output() );
+		if ( null === $text ) {
+			$this->markTestSkipped( 'pdftotext not available' );
+		}
+		$pages = array_values( array_filter( explode( "\f", $text ), 'trim' ) );
+		foreach ( $pages as $i => $page ) {
+			$this->assertSame( 1, substr_count( $page, 'HEAD' ), "header on page {$i}" );
+			$this->assertSame( 1, substr_count( $page, 'FOOT' ), "footer on page {$i}" );
+			// the footer closes the table on every page
+			$this->assertGreaterThan( strrpos( $page, 'cell' ), strpos( $page, 'FOOT' ) );
+		}
+		$this->assertStringContainsString( 'AFTER', end( $pages ) );
+	}
+
 	public function testMarginBoxesWithCounters() : void {
 		$html = '<style>@page { @bottom-center { content: "Page " counter(page) " / " counter(pages) } } .b{break-before:page}</style><p>a</p><p class="b">b</p>';
 		$doc = Document::fromHtml( $html );
