@@ -18,6 +18,7 @@ use Callismart\PhpPdf\Html\Css\Value;
 use Callismart\PhpPdf\Html\Layout\Box;
 use Callismart\PhpPdf\Html\Layout\BoxBuilder;
 use Callismart\PhpPdf\Html\Layout\LayoutEngine;
+use Callismart\PhpPdf\Html\Layout\PageFlow;
 use Callismart\PhpPdf\Html\Layout\Painter;
 use Callismart\PhpPdf\Image\Image;
 use Callismart\PhpPdf\Page;
@@ -30,6 +31,8 @@ final class HtmlRenderer {
 	/** @var array<string,?Image> */
 	private array $images = [];
 	private static ?Stylesheet $uaSheet = null;
+	/** @var array<string,array> */
+	private array $pageSetups = [];
 
 	public function __construct( private readonly Document $doc, private readonly HtmlOptions $options ) {}
 
@@ -41,25 +44,42 @@ final class HtmlRenderer {
 		$htmlEl = $this->rootElement( $dom );
 		// Media queries depend on the page area, which @page itself can
 		// change: parse with the default geometry, then again if it moved.
-		$defaults = $this->pageSetup( [] );
+		$defaults = $this->pageSetup( [], ['first' => false, 'left' => false, 'right' => true, 'blank' => false] );
 		Value::$viewportWidth = $defaults[0]->width - $defaults[1][1] - $defaults[1][3];
 		Value::$viewportHeight = $defaults[0]->height - $defaults[1][0] - $defaults[1][2];
 		[$author, $pageRule] = $this->collectStyles( $dom );
 
-		// Page geometry: options > @page > document defaults
-		[$size, $margins, $pageStyle, $marginBoxes] = $this->pageSetup( $pageRule );
-		$contentW = $size->width - $margins[1] - $margins[3];
-		$contentH = $size->height - $margins[0] - $margins[2];
+		// Page geometry: options > @page > document defaults. Probe the
+		// default page plus the :first/:left/:right variants; the content
+		// width is the narrowest of them so the flow fits on every page.
+		$firstIndex = $this->doc->pageCount();
+		$setup = function ( int $i, bool $blank = false ) use ( &$pageRule, $firstIndex ) : array {
+			return $this->pageSetup( $pageRule, $this->pageContext( $i, $firstIndex + $i + 1, $blank ) );
+		};
+		$geometry = function () use ( $setup ) : array {
+			$w = PHP_FLOAT_MAX;
+			foreach ( [0, 1, 2] as $i ) {
+				[$size, $m] = $setup( $i );
+				$w = min( $w, $size->width - $m[1] - $m[3] );
+			}
+			[$size, $m] = $setup( 1 );
+			return [$w, $size->height - $m[0] - $m[2]];
+		};
+		[$contentW, $contentH] = $geometry();
 		if ( abs( $contentW - Value::$viewportWidth ) > 0.5 || abs( $contentH - Value::$viewportHeight ) > 0.5 ) {
 			Value::$viewportWidth = $contentW;
 			Value::$viewportHeight = $contentH;
 			[$author, $pageRule] = $this->collectStyles( $dom );
-			[$size, $margins, $pageStyle, $marginBoxes] = $this->pageSetup( $pageRule );
-			$contentW = $size->width - $margins[1] - $margins[3];
-			$contentH = $size->height - $margins[0] - $margins[2];
+			[$contentW, $contentH] = $geometry();
 		}
-		if ( $contentW <= 10 || $contentH <= 10 ) {
-			throw new PdfException( 'Page margins leave no room for content' );
+		$heightOf = function ( int $i ) use ( $setup ) : float {
+			[$size, $m] = $setup( $i );
+			return $size->height - $m[0] - $m[2];
+		};
+		foreach ( [0, 1, 2] as $i ) {
+			if ( $contentW <= 10 || $heightOf( $i ) <= 10 ) {
+				throw new PdfException( 'Page margins leave no room for content' );
+			}
 		}
 		Value::$viewportWidth = $contentW;
 		Value::$viewportHeight = $contentH;
@@ -73,24 +93,35 @@ final class HtmlRenderer {
 		$builder = new BoxBuilder( $resolver, $this->doc->fonts(), $this->loader() );
 		$root = $builder->buildRoot( $htmlEl );
 
+		$flow = new PageFlow( $heightOf );
 		$engine = new LayoutEngine( $builder, $contentH, $contentW, true );
+		$engine->setFlow( $flow );
+		$engine->firstPageNumber = $firstIndex + 1;
 		$height = $engine->layoutRoot( $root, $contentW );
-		$pages = max( 1, (int) ceil( ( $height - 0.01 ) / $contentH ) );
+		$pages = $flow->count( $height );
 		foreach ( $engine->forcedBreaks as $b ) {
-			$pages = max( $pages, (int) floor( $b / $contentH + 0.001 ) + 1 );
+			$pages = max( $pages, $flow->index( $b + 0.01 ) + 1 );
+		}
+		foreach ( array_keys( $engine->blankPages ) as $b ) {
+			$pages = max( $pages, $b + 2 );
 		}
 
 		$painter = new Painter( $this->doc, $builder, $this->loader() );
 		$painter->headingBookmarks = $this->options->headingBookmarks;
-		$pageBg = $this->pageBackground( $root, $pageStyle );
-		$firstIndex = $this->doc->pageCount();
 		$running = [];
 		foreach ( $builder->runningElements as $re ) {
 			$running[$re->running] ??= $re;
 		}
 
+		$setups = [];
 		for ( $i = 0; $i < $pages; $i++ ) {
+			$blank = isset( $engine->blankPages[$i] );
+			[$size, $margins] = $setup( $i );
+			// :blank only changes what is painted, not the geometry
+			[, , $pageStyle, $marginBoxes] = $setup( $i, $blank );
+			$setups[$i] = [$size, $margins, $marginBoxes];
 			$page = $this->doc->addPageWithMargins( $size, $margins );
+			$pageBg = $this->pageBackground( $root, $pageStyle );
 			if ( null !== $pageBg ) {
 				$page->canvas()->save()->fillColor( $pageBg )->rect( 0, 0, $size->width, $size->height )->fill();
 				$page->canvas()->restore();
@@ -98,15 +129,17 @@ final class HtmlRenderer {
 		}
 		$total = $this->doc->pageCount();
 		for ( $i = 0; $i < $pages; $i++ ) {
+			[$size, $margins, $marginBoxes] = $setups[$i];
 			$page = $this->doc->page( $firstIndex + $i + 1 );
+			$sliceH = $flow->height( $i );
 			$painter->paintSlice(
 				$page,
 				$root,
 				$firstIndex + $i,
-				$i * $contentH,
-				$contentH,
+				$flow->start( $i ),
+				$sliceH,
 				[$margins[3], $margins[0]],
-				[$margins[3] - 0.5, $margins[0] - 0.5, $contentW + 1, $contentH + 1],
+				[$margins[3] - 0.5, $margins[0] - 0.5, $contentW + 1, $sliceH + 1],
 				$firstIndex + $i + 1,
 				$total,
 			);
@@ -115,6 +148,18 @@ final class HtmlRenderer {
 			}
 			$this->paintMarginBoxes( $page, $marginBoxes, $running, $resolver, $builder, $painter, $root->style, $size, $margins, $firstIndex + $i + 1, $total );
 		}
+	}
+
+	/**
+	 * Which @page pseudo-classes apply to a page.
+	 *
+	 * @param int $i 0-based page index within this render
+	 * @param int $number 1-based page number in the document
+	 * @return array{first:bool,left:bool,right:bool,blank:bool}
+	 */
+	private function pageContext( int $i, int $number, bool $blank ) : array {
+		$right = 1 === $number % 2;
+		return ['first' => 0 === $i, 'left' => ! $right, 'right' => $right, 'blank' => $blank];
 	}
 
 	/**
@@ -214,19 +259,33 @@ final class HtmlRenderer {
 	 * @param list<array{selector:string,declarations:list<array{string,string,bool}>,margins:array}> $pageRules
 	 * @return array{PageSize,array{float,float,float,float},array<string,string>,array<string,array<string,string>>}
 	 */
-	private function pageSetup( array $pageRules ) : array {
+	private function pageSetup( array $pageRules, array $context ) : array {
+		$key = md5( serialize( [$pageRules, $context] ) );
+		if ( isset( $this->pageSetups[$key] ) ) {
+			return $this->pageSetups[$key];
+		}
 		$size = $this->doc->pageSize();
 		$margins = $this->doc->marginsPt();
 		$props = [];
 		$boxes = [];
-		foreach ( $pageRules as $rule ) {
-			$sel = strtolower( $rule['selector'] );
-			if ( '' !== $sel && ! str_contains( $sel, ':first' ) && ':left' !== $sel && ':right' !== $sel ) {
-				// named pages are treated like the default page
+		// Matching rules in cascade order: :first/:blank outweigh
+		// :left/:right, which outweigh the plain @page rule; ties go to
+		// the later rule.
+		$matching = [];
+		foreach ( $pageRules as $order => $rule ) {
+			preg_match_all( '/:(first|left|right|blank)\b/i', $rule['selector'], $m );
+			$weight = 0;
+			foreach ( $m[1] as $pseudo ) {
+				$pseudo = strtolower( $pseudo );
+				if ( ! $context[$pseudo] ) {
+					continue 2;
+				}
+				$weight += 'first' === $pseudo || 'blank' === $pseudo ? 10 : 1;
 			}
-			if ( str_contains( $sel, ':first' ) || str_contains( $sel, ':blank' ) ) {
-				continue; // first-page specific rules are not supported yet
-			}
+			$matching[] = [$weight, $order, $rule];
+		}
+		usort( $matching, static fn ( array $a, array $b ) : int => [$a[0], $a[1]] <=> [$b[0], $b[1]] );
+		foreach ( $matching as [, , $rule] ) {
 			foreach ( $rule['declarations'] as [$p, $v] ) {
 				$exp = Shorthands::expand( $p, $v ) ?? [$p => $v];
 				foreach ( $exp as $k => $val ) {
@@ -258,7 +317,7 @@ final class HtmlRenderer {
 				$margins[$i] = Value::toPoints( $exp["margin-{$side}"] ?? '0', 12, 12, $size->width ) ?? $margins[$i];
 			}
 		}
-		return [$size, $margins, $props, $boxes];
+		return $this->pageSetups[$key] = [$size, $margins, $props, $boxes];
 	}
 
 	private function parsePageSize( string $v ) : ?PageSize {

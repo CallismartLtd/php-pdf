@@ -35,6 +35,13 @@ final class LayoutEngine {
 	public float $maxY = 0;
 	/** @var list<float> flow y positions of forced page breaks (start of new page) */
 	public array $forcedBreaks = [];
+	/** @var array<int,true> page indexes left empty by left/right breaks */
+	public array $blankPages = [];
+	/** Document page number of the first page of this flow (for left/right breaks). */
+	public int $firstPageNumber = 1;
+	/** Bottom of the lowest content (lines, images, tables…) placed so far. */
+	private float $contentBottom = -1.0;
+	private ?PageFlow $flow = null;
 
 	public function __construct(
 		public readonly BoxBuilder $builder,
@@ -53,29 +60,75 @@ final class LayoutEngine {
 		return $this->paginate && 0 === $this->noPaginate && $this->pageHeight > 0;
 	}
 
+	/** How the flow maps onto pages; uniform pages unless the renderer set one. */
+	public function flow() : PageFlow {
+		return $this->flow ??= PageFlow::uniform( $this->pageHeight > 0 ? $this->pageHeight : PHP_FLOAT_MAX );
+	}
+
+	public function setFlow( PageFlow $flow ) : void {
+		$this->flow = $flow;
+	}
+
 	public function pageIndex( float $y ) : int {
-		return $this->pageHeight > 0 ? (int) floor( ( $y + self::EPS ) / $this->pageHeight ) : 0;
+		return $this->pageHeight > 0 ? $this->flow()->index( $y + self::EPS ) : 0;
+	}
+
+	/** Content height of the page containing $y. */
+	public function pageHeightAt( float $y ) : float {
+		return $this->pageHeight > 0 ? $this->flow()->height( $this->pageIndex( $y ) ) : 0.0;
 	}
 
 	public function nextPageStart( float $y ) : float {
-		return ( $this->pageIndex( $y ) + 1 ) * $this->pageHeight;
+		return $this->flow()->start( $this->pageIndex( $y ) + 1 );
 	}
 
 	public function isPageTop( float $y ) : bool {
 		if ( $this->pageHeight <= 0 ) {
 			return $y <= self::EPS;
 		}
-		$rel = $y - $this->pageIndex( $y ) * $this->pageHeight;
-		return $rel <= self::EPS;
+		return $y - $this->flow()->start( $this->pageIndex( $y ) ) <= self::EPS;
 	}
 
 	/** Return the y at which a block of height $h starting at $y should be placed. */
 	public function fit( float $y, float $h ) : float {
-		if ( ! $this->paginating() || $h <= 0 || $h > $this->pageHeight + self::EPS ) {
+		if ( ! $this->paginating() || $h <= 0 ) {
 			return $y;
 		}
-		$end = ( $this->pageIndex( $y ) + 1 ) * $this->pageHeight;
-		return $y + $h > $end + self::EPS ? $end : $y;
+		$end = $this->nextPageStart( $y );
+		if ( $y + $h <= $end + self::EPS ) {
+			return $y;
+		}
+		// Too tall for the next page too: leave it where it is and let it split.
+		if ( $h > $this->flow()->height( $this->pageIndex( $end ) ) + self::EPS ) {
+			return $y;
+		}
+		return $end;
+	}
+
+	/**
+	 * Start a new page after flow position $y. For left/right/recto/verso
+	 * breaks an empty page is inserted when needed so the content starts
+	 * on that side. Page 1 is a right-hand (recto) page.
+	 */
+	public function forceBreak( float $y, string $kind ) : float {
+		$start = $this->nextPageStart( $y );
+		if ( ! $this->onSide( $start, $kind ) ) {
+			$index = $this->pageIndex( $start );
+			$this->blankPages[$index] = true;
+			$start = $this->flow()->start( $index + 1 );
+		}
+		$this->forcedBreaks[] = $start;
+		return $start;
+	}
+
+	/** Whether the page containing $y satisfies a left/right break value. */
+	private function onSide( float $y, string $kind ) : bool {
+		$right = 1 === ( $this->firstPageNumber + $this->pageIndex( $y ) ) % 2;
+		return match ( $kind ) {
+			'right', 'recto' => $right,
+			'left', 'verso' => ! $right,
+			default => true,
+		};
 	}
 
 	/** @template T @param \Closure(): T $fn @return T */
@@ -362,6 +415,9 @@ final class LayoutEngine {
 
 	/** Baselines and absolutely positioned descendants. */
 	private function finishBox( Box $box ) : void {
+		if ( $box->lines || Box::IMAGE === $box->kind || in_array( $box->kind, [Box::FLEX, Box::GRID, Box::TABLE], true ) ) {
+			$this->contentBottom = max( $this->contentBottom, $box->y + $box->h );
+		}
 		if ( null === $box->firstBaseline ) {
 			$first = null;
 			$last = null;
@@ -438,9 +494,18 @@ final class LayoutEngine {
 					$top = $fb;
 				}
 			}
-			if ( $forced && $this->paginating() && ! $this->isPageTop( $cursor ) && $cursor > 0 ) {
-				$top = $this->nextPageStart( $cursor );
-				$this->forcedBreaks[] = $top;
+			if ( $forced && $this->paginating() ) {
+				// Break only when this page already shows something; an
+				// empty page just needs to be on the requested side.
+				$pageStart = $this->flow()->start( $this->pageIndex( $cursor ) );
+				if ( $this->contentBottom > $pageStart + self::EPS ) {
+					$top = $this->forceBreak( $cursor, $breakBefore );
+				} elseif ( ! $this->onSide( $cursor, $breakBefore ) ) {
+					$index = $this->pageIndex( $cursor );
+					$this->blankPages[$index] = true;
+					$top = $this->flow()->start( $index + 1 );
+					$this->forcedBreaks[] = $top;
+				}
 			} elseif ( $this->paginating() && $this->isPageTop( $cursor ) && $cursor > 0 && $this->pageIndex( $cursor ) > $this->pageIndex( $cursor - 1 ) ) {
 				// Margins are truncated at unforced page breaks.
 				$top = max( $cursor, $top - $gap );
@@ -455,7 +520,7 @@ final class LayoutEngine {
 				$straddles = $this->pageIndex( $child->y ) !== $this->pageIndex( $child->y + $child->h - self::EPS );
 				$avoidAfter = in_array( strtolower( $cs->get( 'break-after' ) ), ['avoid', 'avoid-page'], true );
 				$moveTo = null;
-				if ( $avoidInside && $straddles && $child->h <= $this->pageHeight && ! $this->isPageTop( $child->y ) ) {
+				if ( $avoidInside && $straddles && $child->h <= $this->flow()->height( $this->pageIndex( $child->y ) + 1 ) && ! $this->isPageTop( $child->y ) ) {
 					$moveTo = $this->nextPageStart( $child->y );
 				} elseif ( $avoidAfter && $i + 1 < $count && ! $this->isPageTop( $child->y ) ) {
 					$next = $children[$i + 1];
@@ -480,8 +545,7 @@ final class LayoutEngine {
 
 			$breakAfter = strtolower( $cs->get( 'break-after' ) );
 			if ( in_array( $breakAfter, ['page', 'always', 'left', 'right', 'recto', 'verso'], true ) && $this->paginating() && $i + 1 < $count ) {
-				$cursor = $this->nextPageStart( $cursor + $pending - self::EPS );
-				$this->forcedBreaks[] = $cursor;
+				$cursor = $this->forceBreak( $cursor + $pending - self::EPS, $breakAfter );
 				$pending = 0.0;
 			}
 			$this->applyRelative( $child, $width );

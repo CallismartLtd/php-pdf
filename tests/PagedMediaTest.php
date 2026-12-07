@@ -1,0 +1,80 @@
+<?php
+
+declare( strict_types=1 );
+
+namespace Callismart\PhpPdf\Tests;
+
+use Callismart\PhpPdf\Document;
+use Callismart\PhpPdf\Html\Layout\PageFlow;
+
+final class PagedMediaTest extends TestCase {
+	public function testPageFlowWithDifferentHeights() : void {
+		$flow = new PageFlow( static fn ( int $i ) : float => 0 === $i ? 100.0 : 200.0 );
+		$this->assertSame( 0.0, $flow->start( 0 ) );
+		$this->assertSame( 100.0, $flow->start( 1 ) );
+		$this->assertSame( 500.0, $flow->start( 3 ) );
+		$this->assertSame( 0, $flow->index( 99.9 ) );
+		$this->assertSame( 1, $flow->index( 100.0 ) );
+		$this->assertSame( 2, $flow->index( 450.0 ) );
+		$this->assertSame( 1, $flow->count( 100.0 ) );
+		$this->assertSame( 2, $flow->count( 100.5 ) );
+	}
+
+	public function testFirstPageRuleChangesMarginsAndMarginBoxes() : void {
+		$p = str_repeat( '<p>Lorem ipsum dolor sit amet, consectetur adipiscing elit.</p>', 30 );
+		$html = '<style>@page { size: A6; margin: 10mm; @top-center { content: "HEADER" } }
+			@page :first { margin-top: 60mm; @top-center { content: none } }</style>' . $p;
+		$doc = Document::fromHtml( $html );
+		$this->assertGreaterThan( 1, $doc->pageCount() );
+		$this->assertEqualsWithDelta( 60 / 25.4 * 72, $doc->page( 1 )->marginsPt()[0], 0.01 );
+		$this->assertEqualsWithDelta( 10 / 25.4 * 72, $doc->page( 2 )->marginsPt()[0], 0.01 );
+		$text = $this->pdftotext( $doc->output() );
+		if ( null !== $text ) {
+			$pages = explode( "\f", $text );
+			$this->assertStringNotContainsString( 'HEADER', $pages[0] );
+			$this->assertStringContainsString( 'HEADER', $pages[1] );
+		}
+	}
+
+	public function testLeftAndRightPagesMirrorMargins() : void {
+		$html = '<style>@page { size: A6; margin: 10mm } @page :left { margin-left: 25mm; margin-right: 5mm }
+			@page :right { margin-left: 5mm; margin-right: 25mm } .b { break-before: page }</style>
+			<p>one</p><p class="b">two</p><p class="b">three</p>';
+		$doc = Document::fromHtml( $html );
+		$this->assertSame( 3, $doc->pageCount() );
+		$mm = 72 / 25.4;
+		$this->assertEqualsWithDelta( 5 * $mm, $doc->page( 1 )->marginsPt()[3], 0.01 );
+		$this->assertEqualsWithDelta( 25 * $mm, $doc->page( 2 )->marginsPt()[3], 0.01 );
+		$this->assertEqualsWithDelta( 5 * $mm, $doc->page( 3 )->marginsPt()[3], 0.01 );
+	}
+
+	public function testRightBreaksInsertBlankPages() : void {
+		$html = '<style>@page { size: A6; @top-center { content: "head" } }
+			@page :blank { @top-center { content: "BLANK" } }
+			h1 { break-before: right }</style>
+			<h1>One</h1><p>a</p><h1>Two</h1><p>b</p><h1>Three</h1>';
+		$doc = Document::fromHtml( $html );
+		// One p1, blank p2, Two p3, blank p4, Three p5
+		$this->assertSame( 5, $doc->pageCount() );
+		$text = $this->pdftotext( $doc->output() );
+		if ( null !== $text ) {
+			$pages = explode( "\f", $text );
+			$this->assertStringContainsString( 'One', $pages[0] );
+			$this->assertStringContainsString( 'BLANK', $pages[1] );
+			$this->assertStringContainsString( 'Two', $pages[2] );
+			$this->assertStringContainsString( 'BLANK', $pages[3] );
+			$this->assertStringContainsString( 'Three', $pages[4] );
+			$this->assertStringNotContainsString( 'BLANK', $pages[0] . $pages[2] . $pages[4] );
+		}
+	}
+
+	public function testBreakBeforeFirstElementDoesNotAddAPage() : void {
+		$this->assertSame( 1, Document::fromHtml( '<style>h1 { break-before: page }</style><h1>A</h1><p>b</p>' )->pageCount() );
+		$this->assertSame( 1, Document::fromHtml( '<style>h1 { break-before: right }</style><h1>A</h1>' )->pageCount() );
+		// After a fluent page the HTML starts on page 2, a left page
+		$doc = Document::create();
+		$doc->addPage();
+		$doc->html( '<style>h1 { break-before: right }</style><h1>A</h1>' );
+		$this->assertSame( 3, $doc->pageCount() );
+	}
+}
