@@ -155,18 +155,30 @@ final class FontManager {
 	}
 
 	/**
-	 * Return faces to try for a character, in order: the primary face then
+	 * Return the faces to try for a character the primary face lacks: the
+	 * other registered families of a CSS font-family list, in order, then
 	 * the configured fallbacks.
 	 *
+	 * @param string|list<string> $families the font-family list of the text, if any
 	 * @return list<FontFace>
 	 */
-	public function fallbackFaces( int|string $weight, string $style ) : array {
+	public function fallbackFaces( int|string $weight, string $style, string|array $families = [] ) : array {
+		$list = is_array( $families ) ? $families : self::parseFamilyList( $families );
+		$seen = [];
 		$out = [];
-		foreach ( $this->fallbacks as $f ) {
+		$primary = true;
+		foreach ( [...$list, ...$this->fallbacks] as $f ) {
 			$family = $this->familyName( $f );
-			if ( null !== $family ) {
-				$out[] = $this->match( $family, self::weight( $weight ), in_array( $style, ['italic', 'oblique'], true ) );
+			if ( null === $family || isset( $seen[$family] ) ) {
+				continue;
 			}
+			$seen[$family] = true;
+			// the first registered family of the list is the primary face
+			if ( $primary && [] !== $list ) {
+				$primary = false;
+				continue;
+			}
+			$out[] = $this->match( $family, self::weight( $weight ), in_array( $style, ['italic', 'oblique'], true ) );
 		}
 		return $out;
 	}

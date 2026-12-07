@@ -38,18 +38,19 @@ Document::create( 'A4' )
 3. [The fluent API](#the-fluent-api)
 4. [HTML and CSS](#html-and-css)
 5. [Fonts](#fonts)
-6. [Images](#images)
-7. [Barcodes and QR codes](#barcodes-and-qr-codes)
-8. [Watermarks](#watermarks)
-9. [Headers, footers and page numbers](#headers-footers-and-page-numbers)
-10. [Metadata](#metadata)
-11. [Bookmarks and links](#bookmarks-and-links)
-12. [Passwords and permissions](#passwords-and-permissions)
-13. [Output](#output)
-14. [Security](#security)
-15. [CSS support reference](#css-support-reference)
-16. [Limitations](#limitations)
-17. [Development](#development)
+6. [Right-to-left text and Arabic](#right-to-left-text-and-arabic)
+7. [Images](#images)
+8. [Barcodes and QR codes](#barcodes-and-qr-codes)
+9. [Watermarks](#watermarks)
+10. [Headers, footers and page numbers](#headers-footers-and-page-numbers)
+11. [Metadata](#metadata)
+12. [Bookmarks and links](#bookmarks-and-links)
+13. [Passwords and permissions](#passwords-and-permissions)
+14. [Output](#output)
+15. [Security](#security)
+16. [CSS support reference](#css-support-reference)
+17. [Limitations](#limitations)
+18. [Development](#development)
 
 ---
 
@@ -411,8 +412,76 @@ $doc->registerFont( 'Noto', 'NotoSans-Regular.ttf' )
 ```
 
 Text is split per character into runs of the first font that has each glyph.
-This applies to both the fluent API and HTML. Kerning from the font's `kern`
-table is applied automatically.
+This applies to both the fluent API and HTML. In HTML, the other families of
+a `font-family` list are tried first, as in browsers: with
+`font-family: "Noto Naskh Arabic", "Noto Sans"`, Latin words in Arabic text
+come from Noto Sans. Kerning from the font's `kern` table is applied
+automatically.
+
+---
+
+## Right-to-left text and Arabic
+
+Arabic-script text (Arabic, Persian, Urdu …) and Hebrew are laid out right
+to left and shaped with the font's OpenType tables, in pure PHP. Other
+joining scripts (Syriac, N'Ko) use the same rules but have not been checked
+as thoroughly.
+
+- **Bidirectional text** follows the Unicode Bidirectional Algorithm
+  (UAX #9, Unicode 16) in full: embeddings, overrides, isolates, bracket
+  pairs and mirrored characters such as `(`. It passes all of the Unicode
+  conformance tests (about 860,000 cases). Mixed text such as
+  `"the word سلام means peace"` or `"سعر 250 دولار"` comes out in the right
+  order.
+- **Shaping** applies the font's GSUB and GPOS features as HarfBuzz does:
+  joining forms (initial, medial, final, isolated), required ligatures such
+  as lam-alef, mark positioning for harakat, cursive attachment and kerning.
+  The engine was checked glyph for glyph against HarfBuzz with Noto Naskh,
+  Noto Sans and Noto Kufi Arabic, Amiri, Scheherazade, Noto Sans Hebrew and
+  DejaVu Sans. Fonts without OpenType Arabic features fall back to the
+  Unicode presentation forms.
+- **Text stays searchable:** copying from the PDF gives the text in logical
+  order.
+
+Use a font that has the script, such as
+[Noto Naskh Arabic](https://fonts.google.com/noto/specimen/Noto+Naskh+Arabic),
+Amiri or Noto Sans Hebrew. The built-in fonts have no Arabic or Hebrew.
+
+**Fluent API:** direction comes from the text (the first strong character),
+or set it with `direction()`. `'start'` and `'end'` alignment follow it.
+
+```php
+$doc->registerFont( 'Naskh', 'NotoNaskhArabic-Regular.ttf' )
+	->registerFont( 'Sans', 'NotoSans-Regular.ttf' )
+	->setFallbackFonts( 'Sans' );                     // for Latin words in Arabic text
+
+$doc->addPage()
+	->font( 'Naskh', 14 )
+	->direction( 'rtl' )                              // 'ltr', 'rtl' or 'auto' (the default)
+	->text( 190, 20, 'مرحبا بالعالم', 'start' )         // in RTL, x is the right edge
+	->textBox( 20, 30, 170, $arabicParagraph, 'justify' );
+```
+
+**HTML:** use `dir` and `direction` as in a browser. `dir="rtl"` on `<html>`
+makes the whole document right to left: text aligns right, list markers move
+to the right, and logical properties follow the direction.
+
+```html
+<html dir="rtl">
+<body style="font-family: 'Noto Naskh Arabic', 'Noto Sans'">
+	<p style="border-inline-start: 3px solid teal; padding-inline-start: 8px">نص عربي</p>
+	<p dir="ltr">An English paragraph with <bdi>عربي</bdi> inside.</p>
+</body>
+</html>
+```
+
+Supported: the `dir` attribute (`ltr`, `rtl`, `auto`), `<bdi>`, `<bdo>`,
+`direction`, `unicode-bidi` (`normal`, `embed`, `isolate`, `bidi-override`,
+`isolate-override`, `plaintext`), `text-align: start | end`, and the
+logical properties `margin-inline(-start|-end)`, `padding-inline(…)`,
+`border-inline(-start|-end)(-width|-style|-color)` and `inset-inline(…)`.
+
+See [`examples/08-rtl.php`](examples/08-rtl.php).
 
 ---
 
@@ -842,10 +911,15 @@ showing their values.
 
 These are the honest gaps, so you can decide before you build on it:
 
-- **No complex text shaping.** Arabic, Hebrew (RTL), Indic and similar
-  scripts that need OpenType GSUB/GPOS shaping or bidi reordering will not
-  render correctly. Latin, Cyrillic, Greek and CJK work. Ligatures are not
-  applied.
+- **Complex scripts:** Arabic-type and Hebrew scripts are shaped (see
+  [Right-to-left text](#right-to-left-text-and-arabic)). Indic, Southeast
+  Asian and other scripts that need their own shaping rules are not, and
+  Latin ligatures (`fi`, `fl`) are not applied.
+- **Right to left:** Arabic letters do not join across inline element
+  boundaries (`<b>` in the middle of a word). Flex rows, grid columns and
+  table columns are not mirrored by `direction: rtl`; their content is.
+  Some PDF viewers split heavily vocalised text into several lines when
+  copying it, because the marks are raised with text rise.
 - **SVG** covers static drawings, not `mask`, `pattern`, `marker`, `filter`
   or `textPath` (see [SVG](#svg)).
 - **Not yet supported in CSS:** multi-column layout (`column-count`), 3D
@@ -883,6 +957,13 @@ objects. When `pdftotext` (poppler-utils) is installed, it also extracts the
 text to confirm what a reader actually sees. Font tests use DejaVu Sans
 from `/usr/share/fonts/truetype/dejavu/` and are skipped if it is missing.
 
+The Unicode tables in `src/Text/Data/unicode.php` are generated from the
+Unicode Character Database:
+
+```bash
+php tools/unicode-data.php path/to/ucd   # writes src/Text/Data/unicode.php
+```
+
 ### Architecture
 
 ```
@@ -892,6 +973,8 @@ src/
 ├── Color.php, PageSize.php, Unit.php
 ├── Writer/                       PDF objects, serialiser, xref, compression
 ├── Font/                         Core-14 metrics, TrueType parser, subsetter, WOFF/WOFF2, font matching
+│   └── OpenType/                 GSUB/GPOS engine and shaper (Arabic joining, marks, ligatures)
+├── Text/                         Unicode bidi algorithm and character data (generated by tools/)
 ├── Compression/                  Pure-PHP Brotli decoder (for WOFF2)
 ├── Image/                        JPEG/PNG decoding, alpha masks, GD conversion
 ├── Graphics/                     Canvas (content stream builder), gradients, resources

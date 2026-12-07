@@ -17,6 +17,9 @@ final class FontFace {
 
 	public function width( string $text, float $size, float $letterSpacing = 0.0 ) : float {
 		$w = $this->font->stringWidth( $text, $size );
+		if ( $this->shapes( $text ) ) {
+			return $w; // spacing would break cursive joins and marks: not applied
+		}
 		if ( 0.0 != $letterSpacing ) {
 			$w += $letterSpacing * mb_strlen( $text, 'UTF-8' );
 		}
@@ -24,5 +27,10 @@ final class FontFace {
 			$w += $size * 0.02 * mb_strlen( $text, 'UTF-8' );
 		}
 		return $w;
+	}
+
+	/** Whether the text is drawn as an OpenType-shaped run (letter spacing does not apply). */
+	public function shapes( string $text ) : bool {
+		return $this->font instanceof TrueTypeFont && TrueTypeFont::isComplex( $text );
 	}
 }

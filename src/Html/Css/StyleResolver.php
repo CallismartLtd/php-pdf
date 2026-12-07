@@ -4,6 +4,8 @@ declare( strict_types=1 );
 
 namespace Callismart\PhpPdf\Html\Css;
 
+use Callismart\PhpPdf\Text\Bidi;
+
 /**
  * Applies the cascade: matches rules, orders declarations by importance,
  * origin, specificity and source order, resolves custom properties and
@@ -76,7 +78,26 @@ final class StyleResolver {
 			}
 		}
 
+		// The direction decides which side logical properties (margin-inline-start ...) mean.
+		$direction = strtolower( $parent?->get( 'direction' ) ?? 'ltr' );
+		foreach ( $decls as [$p, $v] ) {
+			if ( 'direction' === $p && in_array( strtolower( trim( $v ) ), ['ltr', 'rtl'], true ) ) {
+				$direction = strtolower( trim( $v ) );
+			}
+		}
+		$autoDirection = null !== $el && ( 'auto' === strtolower( $el->getAttribute( 'dir' ) ) || ( 'bdi' === strtolower( $el->nodeName ) && ! $el->hasAttribute( 'dir' ) ) );
+		if ( $autoDirection ) {
+			// dir="auto": the direction of the first strong character
+			$text = mb_substr( (string) $el->textContent, 0, 500 );
+			$cps = array_map( static fn ( string $c ) : int => mb_ord( $c, 'UTF-8' ), mb_str_split( $text, 1, 'UTF-8' ) );
+			$direction = 1 === Bidi::paragraphLevel( $cps, 'rtl' === $direction ? 1 : 0 ) ? 'rtl' : 'ltr';
+		}
+		$rtl = 'rtl' === $direction;
+
 		$specified = [];
+		if ( $autoDirection ) {
+			$specified['direction'] = $direction;
+		}
 		foreach ( $decls as [$p, $v] ) {
 			if ( str_starts_with( $p, '--' ) ) {
 				continue;
@@ -87,7 +108,7 @@ final class StyleResolver {
 					continue;
 				}
 			}
-			$expanded = Shorthands::expand( $p, $v );
+			$expanded = Shorthands::expand( $p, $v, $rtl );
 			if ( null === $expanded ) {
 				$specified[$p] = $v;
 			} else {

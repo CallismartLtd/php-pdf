@@ -16,7 +16,7 @@ final class Shorthands {
 	/**
 	 * @return array<string,string>|null longhands, or null when $prop is not a shorthand
 	 */
-	public static function expand( string $prop, string $value ) : ?array {
+	public static function expand( string $prop, string $value, bool $rtl = false ) : ?array {
 		$v = trim( $value );
 		$global = in_array( strtolower( $v ), ['inherit', 'initial', 'unset', 'revert'], true );
 		switch ( $prop ) {
@@ -29,7 +29,28 @@ final class Shorthands {
 			case 'padding-inline':
 				$base = substr( $prop, 0, -7 );
 				$p = CssParser::splitWhitespace( $v );
-				return ["{$base}-left" => $p[0], "{$base}-right" => $p[1] ?? $p[0]];
+				// inline start is the right side in right-to-left text
+				[$start, $end] = $rtl ? ['right', 'left'] : ['left', 'right'];
+				return ["{$base}-{$start}" => $p[0], "{$base}-{$end}" => $p[1] ?? $p[0]];
+			case 'inset-inline':
+				$p = CssParser::splitWhitespace( $v );
+				return [$rtl ? 'right' : 'left' => $p[0], $rtl ? 'left' : 'right' => $p[1] ?? $p[0]];
+			case 'inset-inline-start':
+				return [$rtl ? 'right' : 'left' => $v];
+			case 'inset-inline-end':
+				return [$rtl ? 'left' : 'right' => $v];
+			case 'border-inline-start':
+			case 'border-inline-end':
+				$side = ( 'border-inline-start' === $prop ) !== $rtl ? 'left' : 'right';
+				return self::borderSide( "border-{$side}", $v, $global );
+			case 'border-inline-start-width':
+			case 'border-inline-start-style':
+			case 'border-inline-start-color':
+			case 'border-inline-end-width':
+			case 'border-inline-end-style':
+			case 'border-inline-end-color':
+				$side = str_starts_with( $prop, 'border-inline-start' ) !== $rtl ? 'left' : 'right';
+				return ["border-{$side}-" . substr( $prop, strrpos( $prop, '-' ) + 1 ) => $v];
 			case 'margin-block':
 			case 'padding-block':
 				$base = substr( $prop, 0, -6 );
@@ -37,10 +58,10 @@ final class Shorthands {
 				return ["{$base}-top" => $p[0], "{$base}-bottom" => $p[1] ?? $p[0]];
 			case 'margin-inline-start':
 			case 'padding-inline-start':
-				return [str_replace( '-inline-start', '-left', $prop ) => $v];
+				return [str_replace( '-inline-start', $rtl ? '-right' : '-left', $prop ) => $v];
 			case 'margin-inline-end':
 			case 'padding-inline-end':
-				return [str_replace( '-inline-end', '-right', $prop ) => $v];
+				return [str_replace( '-inline-end', $rtl ? '-left' : '-right', $prop ) => $v];
 			case 'margin-block-start':
 			case 'padding-block-start':
 				return [str_replace( '-block-start', '-top', $prop ) => $v];

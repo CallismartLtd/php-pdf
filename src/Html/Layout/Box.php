@@ -53,6 +53,9 @@ final class Box {
 	/** Running element name (position: running(name)). */
 	public ?string $running = null;
 	public bool $fixed = false;
+	/** Paragraph embedding level of the inline content once bidi is resolved (null: not needed). */
+	public ?int $bidiLevel = null;
+	public bool $bidiResolved = false;
 
 	// Geometry (border box)
 	public float $x = 0;

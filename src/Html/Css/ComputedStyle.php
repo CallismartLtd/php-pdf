@@ -35,7 +35,7 @@ final class ComputedStyle {
 		'font-style' => 'normal', 'line-height' => 'normal', 'text-align' => 'start', 'text-indent' => '0',
 		'text-transform' => 'none', 'letter-spacing' => 'normal', 'word-spacing' => 'normal', 'white-space' => 'normal',
 		'list-style-type' => 'disc', 'list-style-position' => 'outside', 'list-style-image' => 'none',
-		'visibility' => 'visible', 'direction' => 'ltr', 'vertical-align' => 'baseline',
+		'visibility' => 'visible', 'direction' => 'ltr', 'unicode-bidi' => 'normal', 'vertical-align' => 'baseline',
 		'width' => 'auto', 'height' => 'auto', 'min-width' => 'auto', 'min-height' => 'auto',
 		'max-width' => 'none', 'max-height' => 'none', 'box-sizing' => 'content-box',
 		'margin-top' => '0', 'margin-right' => '0', 'margin-bottom' => '0', 'margin-left' => '0',

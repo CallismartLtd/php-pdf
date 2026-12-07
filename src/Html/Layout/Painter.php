@@ -334,12 +334,14 @@ final class Painter {
 			$runs = [[$text, $runs[0][1]]];
 		}
 		$shadow = $this->textShadow( $s );
-		foreach ( $runs as [$text, $face] ) {
+		// the bidi level was resolved with the paragraph: draw in that direction
+		$rtl = 1 === $a->level % 2;
+		foreach ( $rtl ? array_reverse( $runs ) : $runs as [$text, $face] ) {
 			if ( null !== $shadow ) {
 				[$sx, $sy, $sc] = $shadow;
-				$this->c->text( $x + $sx, $baseline + $sy, $text, $face, $size, $sc, $ls );
+				$this->c->text( $x + $sx, $baseline + $sy, $text, $face, $size, $sc, $ls, 100.0, $rtl );
 			}
-			$this->c->text( $x, $baseline, $text, $face, $size, $color, $ls );
+			$this->c->text( $x, $baseline, $text, $face, $size, $color, $ls, 100.0, $rtl );
 			$x += $face->width( $text, $size, $ls );
 		}
 	}
@@ -445,6 +447,17 @@ final class Painter {
 		}
 	}
 
+	/**
+	 * A right-to-left marker reads "1." from the right: the suffix goes
+	 * on the left of the number, as in browsers.
+	 */
+	private static function mirrorMarker( string $text ) : string {
+		if ( preg_match( '/^(.*?)([.)\-:]\s*)$/u', $text, $m ) && '' !== $m[1] ) {
+			return rtrim( $m[2] ) . $m[1];
+		}
+		return $text;
+	}
+
 	private function paintMarker( Box $box ) : void {
 		$s = $box->style;
 		$face = $this->builder->face( $s );
@@ -456,10 +469,12 @@ final class Painter {
 		$color = $s->color() ?? Color::black();
 		$marker = (string) $box->marker;
 		$gap = $size * 0.5;
+		// right-to-left list items have their marker on the right
+		$rtl = 'rtl' === strtolower( $s->get( 'direction' ) );
 		if ( in_array( $marker, ['disc', 'circle', 'square'], true ) ) {
 			$r = $size * 0.17;
 			$cy = $baseline - $face->font->xHeight() * $size / 2000;
-			$cx = $box->x - $gap - $r;
+			$cx = $rtl ? $box->x + $box->w + $gap + $r : $box->x - $gap - $r;
 			$this->c->save();
 			if ( 'square' === $marker ) {
 				$this->c->fillColor( $color )->rect( $cx - $r, $cy - $r, 2 * $r, 2 * $r )->fill();
@@ -472,12 +487,16 @@ final class Painter {
 			return;
 		}
 		$text = str_starts_with( $marker, 'text:' ) ? substr( $marker, 5 ) : $marker;
-		$runs = BoxBuilder::splitRuns( $text, $face, $this->doc->fonts()->fallbackFaces( $s->fontWeight(), $s->fontStyle() ) );
+		$runs = BoxBuilder::splitRuns( $text, $face, $this->doc->fonts()->fallbackFaces( $s->fontWeight(), $s->fontStyle(), $s->fontFamilies() ) );
 		$w = 0.0;
 		foreach ( $runs as [$t, $f] ) {
 			$w += $f->width( $t, $size );
 		}
-		$x = $box->x - $gap * 0.6 - $w;
+		$x = $rtl ? $box->x + $box->w + $gap * 0.6 : $box->x - $gap * 0.6 - $w;
+		if ( $rtl ) {
+			$text = self::mirrorMarker( $text );
+			$runs = BoxBuilder::splitRuns( $text, $face, $this->doc->fonts()->fallbackFaces( $s->fontWeight(), $s->fontStyle(), $s->fontFamilies() ) );
+		}
 		foreach ( $runs as [$t, $f] ) {
 			$this->c->text( $x, $baseline, $t, $f, $size, $color );
 			$x += $f->width( $t, $size );
