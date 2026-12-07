@@ -570,6 +570,19 @@ final class TrueTypeFont implements FontInterface {
 	}
 
 	/**
+	 * Keep the glyphs of these characters in the embedded subset even if
+	 * no text uses them (for example, so a form field can be typed into).
+	 */
+	public function useText( string $text ) : void {
+		foreach ( mb_str_split( $text, 1, 'UTF-8' ) as $ch ) {
+			$gid = $this->cmap[mb_ord( $ch, 'UTF-8' )] ?? 0;
+			if ( 0 !== $gid ) {
+				$this->used[$gid] ??= $ch;
+			}
+		}
+	}
+
+	/**
 	 * Characters drawn so far that the font has no glyph for (they show
 	 * as the .notdef glyph, usually a box).
 	 *

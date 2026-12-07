@@ -54,6 +54,8 @@ final class Document {
 	private bool $compress = true;
 	private ?Encryption $encryption = null;
 	private ?PdfA $pdfa = null;
+	/** @var array<string,Form\Field> form fields by name */
+	private array $fields = [];
 	/** @var list<array{name:string,data:string,mime:string,description:string,relationship:string,modified:\DateTimeInterface}> */
 	private array $attachments = [];
 	private ?string $pageLayout = null;
@@ -213,6 +215,25 @@ final class Document {
 			'docx' => 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
 			default => 'application/octet-stream',
 		};
+	}
+
+	/** @internal register a form field (see Page::textField() and friends) */
+	public function addField( Form\Field $field ) : self {
+		if ( isset( $this->fields[$field->name] ) ) {
+			throw new PdfException( "A form field named '{$field->name}' already exists" );
+		}
+		$this->fields[$field->name] = $field;
+		return $this;
+	}
+
+	/** The form field with this name, to read or change it before output. */
+	public function field( string $name ) : ?Form\Field {
+		return $this->fields[$name] ?? null;
+	}
+
+	/** @return array<string,Form\Field> */
+	public function fields() : array {
+		return $this->fields;
 	}
 
 	public function setCompression( bool $compress ) : self {
@@ -541,6 +562,13 @@ final class Document {
 			$pageRefs[$i] = $store->reserve();
 		}
 		$total = count( $this->pages );
+		$forms = new Form\FormWriter( $store, $this->resources, $this->fonts );
+		$widgets = [];
+		foreach ( $this->fields as $field ) {
+			foreach ( $field->widgets as $k => $w ) {
+				$widgets[$w['page']][] = [$field, $k];
+			}
+		}
 
 		foreach ( $this->pages as $i => $page ) {
 			$size = $page->size();
@@ -596,6 +624,10 @@ final class Document {
 				$annots[] = $store->add( $annot );
 			}
 
+			foreach ( $widgets[$i] ?? [] as [$field, $k] ) {
+				$annots[] = $forms->widget( $field, $k, $pageRefs[$i], $size->height );
+			}
+
 			$store->add( [
 				'Type' => 'Page',
 				'Parent' => $pagesRef,
@@ -638,6 +670,7 @@ final class Document {
 		if ( null !== $this->pdfa ) {
 			$catalog['OutputIntents'] = $this->pdfa->outputIntents( $store );
 		}
+		$catalog['AcroForm'] = $forms->acroForm();
 		if ( $this->attachments ) {
 			[$catalog['Names']['EmbeddedFiles'], $catalog['AF']] = $this->writeAttachments( $store );
 		}

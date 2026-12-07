@@ -6,6 +6,8 @@ namespace Callismart\PhpPdf\Html\Layout;
 
 use Callismart\PhpPdf\Color;
 use Callismart\PhpPdf\Document;
+use Callismart\PhpPdf\Exception\PdfException;
+use Callismart\PhpPdf\Form;
 use Callismart\PhpPdf\Graphics\Canvas;
 use Callismart\PhpPdf\Graphics\Gradient;
 use Callismart\PhpPdf\Html\Css\ComputedStyle;
@@ -36,6 +38,8 @@ final class Painter {
 	/** @var array<string,true> */
 	private array $anchored = [];
 	public bool $headingBookmarks = true;
+	/** Turn form controls into fillable fields. */
+	public bool $forms = false;
 
 	/**
 	 * @param \Closure(string): (Image|SvgImage|null) $imageLoader
@@ -134,7 +138,11 @@ final class Painter {
 		if ( $box->listItem && $box->marker && ! $hidden && 'inside' !== strtolower( $s->get( 'list-style-position' ) ) ) {
 			$this->paintMarker( $box );
 		}
-		if ( $box->lines && ! $hidden ) {
+		$field = $this->forms && ! $hidden && $this->formField( $box );
+		if ( null !== $box->control && ! $hidden && ! $field ) {
+			$this->paintControl( $box );
+		}
+		if ( $box->lines && ! $hidden && ! $field ) {
 			$this->paintLines( $box );
 		} elseif ( $box->lines ) {
 			foreach ( $box->lines as $line ) {
@@ -258,6 +266,154 @@ final class Painter {
 			$y2 = min( $box->y + $box->h, $this->bottom );
 			$this->link( $box->href, $box->x, $y1, $box->w, $y2 - $y1 );
 		}
+	}
+
+	/**
+	 * Make a fillable field of an <input>, <select> or <textarea>, over its
+	 * CSS box (which keeps its own background and border). Returns false
+	 * for elements that stay static: buttons, file inputs, controls split
+	 * across pages.
+	 */
+	private function formField( Box $box ) : bool {
+		$el = $box->element;
+		if ( null === $el || $this->top < -1e8 ) {
+			return false;
+		}
+		$tag = strtolower( $el->nodeName );
+		$type = strtolower( $el->getAttribute( 'type' ) ?: 'text' );
+		if ( ! in_array( $tag, ['input', 'select', 'textarea'], true )
+			|| ( 'input' === $tag && in_array( $type, ['submit', 'button', 'reset', 'image', 'file', 'hidden', 'range', 'color'], true ) ) ) {
+			return false;
+		}
+		if ( $box->y < $this->top - 0.01 || $box->y + $box->h > $this->bottom + 0.01 ) {
+			return false;
+		}
+		[$x, $y, $w, $h] = $this->paddingBox( $box );
+		if ( $w <= 0 || $h <= 0 ) {
+			return false;
+		}
+		$s = $box->style;
+		$common = [
+			'tooltip' => $el->getAttribute( 'title' ) ?: ( $el->getAttribute( 'placeholder' ) ?: null ),
+			'required' => $el->hasAttribute( 'required' ),
+			'readOnly' => $el->hasAttribute( 'readonly' ) || $el->hasAttribute( 'disabled' ),
+			'font' => $s->get( 'font-family' ),
+			'fontSize' => $s->fontSize,
+			'color' => $s->color() ?? Color::black(),
+			'background' => null,
+			'border' => null,
+		];
+		$align = strtolower( $s->get( 'text-align' ) );
+		if ( in_array( $align, ['center', 'right'], true ) ) {
+			$common['align'] = $align;
+		}
+		$name = preg_replace( '/[.\s]+/', '_', trim( $el->getAttribute( 'name' ) ) ) ?: '';
+		$page = $this->pageIndex;
+		$x += $this->dx;
+		$y += $this->dy;
+
+		try {
+			if ( 'input' === $tag && 'radio' === $type ) {
+				if ( '' === $name ) {
+					return false;
+				}
+				$group = $this->doc->field( $name );
+				if ( null === $group ) {
+					$group = new Form\RadioGroup( $name, ['style' => 'circle'] + $common );
+					$this->doc->addField( $group );
+				} elseif ( ! $group instanceof Form\RadioGroup ) {
+					return false;
+				}
+				$state = $group->addChoice( $el->getAttribute( 'value' ) ?: 'on', $el->hasAttribute( 'checked' ) );
+				$group->addWidget( $page, $x, $y, $w, $h, $state );
+				return true;
+			}
+			$name = $this->uniqueFieldName( '' !== $name ? $name : $tag );
+			if ( 'input' === $tag && 'checkbox' === $type ) {
+				$field = new Form\CheckBox( $name, ['exportValue' => $el->getAttribute( 'value' ) ?: 'Yes'] + $common );
+				$field->checked = $el->hasAttribute( 'checked' );
+			} elseif ( 'select' === $tag ) {
+				$choices = [];
+				$selected = [];
+				foreach ( $el->getElementsByTagName( 'option' ) as $opt ) {
+					$label = trim( $opt->textContent );
+					$value = $opt->hasAttribute( 'value' ) ? $opt->getAttribute( 'value' ) : $label;
+					$choices[$value] = $label;
+					if ( $opt->hasAttribute( 'selected' ) ) {
+						$selected[] = $value;
+					}
+				}
+				if ( ! $choices ) {
+					return false;
+				}
+				$multiple = $el->hasAttribute( 'multiple' );
+				$list = $multiple || (int) $el->getAttribute( 'size' ) > 1;
+				if ( ! $selected && ! $list ) {
+					$selected = [(string) array_key_first( $choices )];
+				}
+				$field = new Form\ChoiceField( $name, $choices, $multiple ? $selected : ( $selected[0] ?? null ), ['list' => $list, 'multiple' => $multiple] + $common );
+			} else {
+				$field = new Form\TextField( $name, [
+					'multiline' => 'textarea' === $tag,
+					'password' => 'password' === $type,
+					'maxLength' => $el->hasAttribute( 'maxlength' ) ? (int) $el->getAttribute( 'maxlength' ) : null,
+				] + $common );
+				$field->value = 'textarea' === $tag ? $el->textContent : $el->getAttribute( 'value' );
+			}
+			$this->doc->addField( $field );
+			$field->addWidget( $page, $x, $y, $w, $h );
+		} catch ( PdfException ) {
+			return false; // a value the field cannot hold: keep the static rendering
+		}
+		return true;
+	}
+
+	/** The parts of a static form control that are shapes, not text. */
+	private function paintControl( Box $box ) : void {
+		[$x, $y, $w, $h] = $this->paddingBox( $box );
+		$color = $box->style->color() ?? Color::black();
+		$this->c->save();
+		switch ( $box->control ) {
+			case 'checkbox':
+				if ( $box->controlSelected ) {
+					$s = min( $w, $h );
+					$cx = $x + $w / 2;
+					$cy = $y + $h / 2;
+					$this->c->strokeColor( $color )->lineWidth( max( 0.8, $s * 0.14 ) )->lineCap( 'round' )->lineJoin( 'round' )
+						->moveTo( $cx - $s * 0.3, $cy + $s * 0.02 )->lineTo( $cx - $s * 0.08, $cy + $s * 0.25 )
+						->lineTo( $cx + $s * 0.32, $cy - $s * 0.25 )->stroke();
+				}
+				break;
+			case 'radio':
+				if ( $box->controlSelected ) {
+					$this->c->fillColor( $color )->circle( $x + $w / 2, $y + $h / 2, min( $w, $h ) * 0.27 )->fill();
+				}
+				break;
+			case 'select':
+				$a = min( $h * 0.3, 4.0 );
+				$ax = $x + $w - $box->padding[1] - $a * 1.2;
+				$ay = $y + $h / 2;
+				$this->c->fillColor( $color )->polygon( [[$ax - $a, $ay - $a / 2], [$ax + $a, $ay - $a / 2], [$ax, $ay + $a / 2]] )->fill();
+				break;
+			case 'listbox':
+				$this->c->fillColor( Color::rgb( 153, 191, 219 ) );
+				foreach ( $box->controlSelected as $row ) {
+					if ( isset( $box->lines[$row] ) ) {
+						$line = $box->lines[$row];
+						$this->c->rect( $x, $line->y, $w, $line->height )->fill();
+					}
+				}
+				break;
+		}
+		$this->c->restore();
+	}
+
+	private function uniqueFieldName( string $name ) : string {
+		$unique = $name;
+		for ( $n = 2; null !== $this->doc->field( $unique ); $n++ ) {
+			$unique = "{$name}_{$n}";
+		}
+		return $unique;
 	}
 
 	private function link( string $href, float $x, float $y, float $w, float $h ) : void {

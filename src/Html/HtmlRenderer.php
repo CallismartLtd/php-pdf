@@ -112,6 +112,7 @@ final class HtmlRenderer {
 
 		$painter = new Painter( $this->doc, $builder, $this->loader() );
 		$painter->headingBookmarks = $this->options->headingBookmarks;
+		$painter->forms = $this->options->forms;
 		$running = [];
 		foreach ( $builder->runningElements as $re ) {
 			$running[$re->running] ??= $re;

@@ -54,6 +54,10 @@ final class Box {
 	public ?string $running = null;
 	public bool $fixed = false;
 	/** Paragraph embedding level of the inline content once bidi is resolved (null: not needed). */
+	/** Form control drawn with shapes: checkbox, radio, select or listbox. */
+	public ?string $control = null;
+	/** @var list<int> checked state (0) or selected option rows of the control */
+	public array $controlSelected = [];
 	public ?int $bidiLevel = null;
 	public bool $bidiResolved = false;
 

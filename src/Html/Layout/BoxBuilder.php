@@ -749,12 +749,25 @@ final class BoxBuilder {
 		$type = strtolower( $el->getAttribute( 'type' ) );
 		$acc = (object) ['blocks' => [], 'atoms' => [], 'space' => true, 'counter' => null];
 		if ( 'input' === $tag && in_array( $type, ['checkbox', 'radio'], true ) ) {
-			$text = $el->hasAttribute( 'checked' ) ? ( 'radio' === $type ? "\u{25CF}" : "\u{2713}" ) : "\u{00A0}";
-			$this->addText( $acc, $text, $style, [], 'pre' );
+			// the mark is drawn as a shape (the built-in fonts have no check mark)
+			$box->control = $type;
+			$box->controlSelected = $el->hasAttribute( 'checked' ) ? [0] : [];
+			$this->addText( $acc, "\u{00A0}", $style, [], 'pre' );
 		} elseif ( 'input' === $tag && 'hidden' === $type ) {
 			$box->atoms = [];
 			$box->style->props['display'] = 'none';
 			return;
+		} elseif ( 'select' === $tag && ( $el->hasAttribute( 'multiple' ) || (int) $el->getAttribute( 'size' ) > 1 ) ) {
+			// a list box: one option per line, the selected ones highlighted
+			$box->control = 'listbox';
+			$labels = [];
+			foreach ( $el->getElementsByTagName( 'option' ) as $i => $opt ) {
+				$labels[] = trim( $opt->textContent );
+				if ( $opt->hasAttribute( 'selected' ) ) {
+					$box->controlSelected[] = $i;
+				}
+			}
+			$this->addText( $acc, implode( "\n", $labels ) ?: "\u{00A0}", $style, [], 'pre' );
 		} elseif ( 'select' === $tag ) {
 			$label = '';
 			foreach ( $el->getElementsByTagName( 'option' ) as $i => $opt ) {
@@ -762,7 +775,9 @@ final class BoxBuilder {
 					$label = $opt->textContent;
 				}
 			}
-			$this->addText( $acc, $label . " \u{25BE}", $style, [], null );
+			// room for the drop-down arrow, drawn as a shape
+			$box->control = 'select';
+			$this->addText( $acc, $label . "\u{00A0}\u{00A0}\u{00A0}\u{00A0}", $style, [], null );
 		} elseif ( 'textarea' === $tag ) {
 			$this->addText( $acc, $el->textContent, $style, [], 'pre-wrap' );
 		} else {
@@ -950,6 +965,18 @@ final class BoxBuilder {
 			if ( $el->hasAttribute( 'height' ) && ( $v = $len( $el->getAttribute( 'height' ) ) ) !== null && 'col' !== $tag ) {
 				$h[] = ['height', $v];
 			}
+		}
+		if ( 'textarea' === $tag ) {
+			// rows and cols, as browsers size a textarea
+			$h[] = ['height', round( max( 1, (int) ( $el->getAttribute( 'rows' ) ?: 2 ) ) * 1.2, 2 ) . 'em'];
+			if ( (int) $el->getAttribute( 'cols' ) > 0 ) {
+				$h[] = ['width', round( (int) $el->getAttribute( 'cols' ) * 0.55, 2 ) . 'em'];
+			}
+		}
+		if ( 'select' === $tag && ( $el->hasAttribute( 'multiple' ) || (int) $el->getAttribute( 'size' ) > 1 ) ) {
+			// a list box shows "size" rows (4 by default)
+			$rows = (int) $el->getAttribute( 'size' ) > 1 ? (int) $el->getAttribute( 'size' ) : 4;
+			$h[] = ['height', round( $rows * 1.15, 2 ) . 'em'];
 		}
 		if ( $el->hasAttribute( 'bgcolor' ) ) {
 			$h[] = ['background-color', $el->getAttribute( 'bgcolor' )];
