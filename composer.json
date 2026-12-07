@@ -25,7 +25,8 @@
     },
     "suggest": {
         "ext-brotli": "Faster WOFF2 font loading (a pure-PHP decoder is used otherwise)",
-        "ext-gd": "Needed to embed GIF, WebP, BMP and interlaced PNG images"
+        "ext-gd": "Needed to embed GIF, WebP, BMP and interlaced PNG images",
+        "ext-openssl": "Needed to encrypt documents with passwords and permissions"
     },
     "require-dev": {
         "friendsofphp/php-cs-fixer": "^3.95",
