@@ -1,6 +1,6 @@
 <?php
 
-declare(strict_types=1);
+declare( strict_types=1 );
 
 namespace Callismart\PhpPdf\Html\Css;
 
@@ -8,9 +8,8 @@ namespace Callismart\PhpPdf\Html\Css;
  * Default HTML styles (close to the WHATWG rendering section), adjusted
  * for paged media: the body has no margin because @page margins apply.
  */
-final class UserAgentStyles
-{
-    public const CSS = <<<'CSS'
+final class UserAgentStyles {
+	public const CSS = <<<'CSS'
 html, address, blockquote, body, dd, div, dl, dt, fieldset, form, h1, h2, h3, h4, h5, h6,
 header, footer, section, article, aside, nav, main, figure, figcaption, hgroup, details, summary,
 ol, ul, menu, dir, p, pre, center, hr, legend, search, dialog { display: block; }

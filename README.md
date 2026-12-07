@@ -629,8 +629,17 @@ These are the honest gaps, so you can decide before you build on it:
 
 ```bash
 composer install
-vendor/bin/phpunit
+composer test        # PHPUnit
+composer cs:check    # coding standard, report only
+composer cs          # coding standard, fix in place
 ```
+
+The coding standard lives in `.php-cs-fixer.dist.php`:
+- tabs for indentation, braces on the same line;
+- spaces inside parentheses (`foo( $a )`), `function foo() : string`;
+- Yoda comparisons (`null === $x`) and `! $x`.
+
+It only changes formatting, never behaviour, so no risky rules are enabled.
 
 The suite checks that every PDF's cross-reference table points at real
 objects. When `pdftotext` (poppler-utils) is installed, it also extracts the

@@ -3,7 +3,15 @@
     "description": "Pure PHP PDF engine with a fluent OOP API and an HTML + modern CSS renderer (flexbox, grid, custom fonts, images, gradients, watermarks, rich metadata).",
     "type": "library",
     "license": "MIT",
-    "keywords": ["pdf", "html", "css", "html-to-pdf", "pdf-generator", "fonts", "flexbox"],
+    "keywords": [
+        "pdf",
+        "html",
+        "css",
+        "html-to-pdf",
+        "pdf-generator",
+        "fonts",
+        "flexbox"
+    ],
     "require": {
         "php": ">=8.1",
         "ext-mbstring": "*",
@@ -15,16 +23,23 @@
         "ext-gd": "Needed to embed GIF, WebP, BMP and interlaced PNG images"
     },
     "require-dev": {
+        "friendsofphp/php-cs-fixer": "^3.95",
         "phpunit/phpunit": "^10.5"
     },
     "autoload": {
-        "psr-4": { "Callismart\\PhpPdf\\": "src/" }
+        "psr-4": {
+            "Callismart\\PhpPdf\\": "src/"
+        }
     },
     "autoload-dev": {
-        "psr-4": { "Callismart\\PhpPdf\\Tests\\": "tests/" }
+        "psr-4": {
+            "Callismart\\PhpPdf\\Tests\\": "tests/"
+        }
     },
     "scripts": {
-        "test": "phpunit"
+        "test": "phpunit",
+        "cs": "php-cs-fixer fix",
+        "cs:check": "php-cs-fixer fix --dry-run --diff"
     },
     "config": {
         "sort-packages": true

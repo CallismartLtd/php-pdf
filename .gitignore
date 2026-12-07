@@ -3,3 +3,4 @@
 composer.phar
 composer.lock
 /examples/output/
+.php-cs-fixer.cache
