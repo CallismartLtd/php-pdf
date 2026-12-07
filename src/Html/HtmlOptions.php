@@ -16,8 +16,9 @@ final class HtmlOptions
     public bool $allowRemote = false;
 
     /**
-     * Restrict local file access to these directories (realpath prefixes).
-     * Empty means only $basePath (when set) and data: URIs.
+     * Directories local files may be read from, in addition to $basePath.
+     * When neither is set, only the current working directory is allowed.
+     * data: URIs are always allowed.
      *
      * @var list<string>
      */

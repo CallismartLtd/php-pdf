@@ -1,2 +1,660 @@
-# php-pdf
-Fluent PHP OOP PDF engine. 
+# Callismart PHP-PDF
+
+A PDF engine for PHP 8.1+, written from scratch with no runtime dependencies
+beyond common PHP extensions. It has two ways in:
+
+- **A fluent, object-oriented drawing API** for when you want exact control
+  over every page.
+- **An HTML + CSS renderer** with a real cascade, custom properties, flexbox,
+  grid, tables that paginate, `@page` rules with margin boxes, and
+  `@font-face`.
+
+Both write the same PDF, so you can mix them: draw a letterhead with the
+fluent API and flow an HTML body underneath it.
+
+```php
+use Callismart\PhpPdf\Document;
+
+Document::fromHtml('<h1>Hello</h1><p>From <b>HTML</b>.</p>')->save('hello.pdf');
+
+Document::create('A4')
+    ->addPage()
+        ->font('helvetica', 24, 'bold')->text(20, 20, 'Hello')
+        ->fillColor('#3b82f6')->rect(20, 30, 60, 10, 'F', 2)
+    ->end()
+    ->save('fluent.pdf');
+```
+
+---
+
+## Contents
+
+1. [Installation](#installation)
+2. [Concepts](#concepts)
+3. [The fluent API](#the-fluent-api)
+4. [HTML and CSS](#html-and-css)
+5. [Fonts](#fonts)
+6. [Images](#images)
+7. [Watermarks](#watermarks)
+8. [Headers, footers and page numbers](#headers-footers-and-page-numbers)
+9. [Metadata](#metadata)
+10. [Bookmarks and links](#bookmarks-and-links)
+11. [Output](#output)
+12. [Security](#security)
+13. [CSS support reference](#css-support-reference)
+14. [Limitations](#limitations)
+15. [Development](#development)
+
+---
+
+## Installation
+
+```bash
+composer require callismart/php-pdf
+```
+
+| Requirement | Why |
+|---|---|
+| PHP ≥ 8.1 | enums, readonly properties, first-class callables |
+| `ext-mbstring` | Unicode text |
+| `ext-zlib` | stream compression, PNG decoding |
+| `ext-dom` | HTML parsing |
+| `ext-gd` *(optional)* | GIF, BMP, WebP and interlaced PNG images |
+| `ext-curl` or `allow_url_fopen` *(optional)* | remote resources, only when you enable them |
+
+Runnable examples are in [`examples/`](examples). Each one writes its PDF
+to `examples/output/`:
+
+```bash
+php examples/01-fluent-api.php          # shapes, text, gradients, links
+php examples/02-html-invoice.php        # multi-page HTML invoice
+php examples/03-custom-fonts.php        # TrueType fonts, Unicode, fallback
+php examples/04-watermarks-metadata.php # watermarks and rich metadata
+```
+
+---
+
+## Concepts
+
+**Document → Page.** A `Document` owns pages, fonts, images, metadata and
+decorations such as watermarks. `addPage()` returns a `Page`, and `end()`
+returns you to the document so chains can continue.
+
+**Units.** Fluent coordinates use the document unit, which is millimetres by
+default. Change it with `setUnit('pt' | 'mm' | 'cm' | 'in' | 'px')` or
+`Unit::Inch`. Font sizes are always points.
+
+**Coordinates.** The origin is the **top-left** corner of the page and *y*
+grows downwards, as in HTML and most design tools. Text `y` is the top of the
+line box, not the baseline.
+
+**Lazy rendering.** Nothing is serialised until `output()`, `save()`,
+`stream()` or `toBase64()`. Callbacks such as page numbers therefore know the
+final page count. Rendering is repeatable: calling `output()` twice gives
+the same document.
+
+---
+
+## The fluent API
+
+### Documents and pages
+
+```php
+$doc = Document::create('A4');                 // or 'Letter', 'A5 landscape', PageSize::custom(100, 150)
+$doc = Document::create('Letter', 'landscape');
+
+$doc->setUnit('mm')
+    ->setMargins(20)                            // CSS-style: 1–4 values (top, right, bottom, left)
+    ->setCompression(true)                      // on by default
+    ->setDisplay('continuous', 'outlines');     // layout: single|continuous|two-left|two-right|two-page-left|two-page-right
+                                                // mode:   none|outlines|thumbs|fullscreen
+
+$page = $doc->addPage();                        // uses the document size
+$doc->addPage('A5', 'landscape');               // per-page size
+$doc->page(1);                                  // 1-based access
+$doc->pageCount();
+```
+
+Named sizes are `A0`–`A7`, `B4`–`B6`, `C4`–`C6`, `DL`, `Letter`, `Legal`,
+`Tabloid`, `Ledger`, `Executive` and `Statement`.
+
+### Text
+
+```php
+$page
+    ->font('helvetica', 12)                     // family, size in pt, optional style
+    ->font('times', 14, 'bold italic')          // style: bold, italic, or a weight like "600"
+    ->fontSize(10)->bold()->italic(false)
+    ->textColor('#1f2937')                      // any CSS colour, [r,g,b], or a Color
+    ->letterSpacing(0.5)                        // pt
+    ->lineHeight(1.4)                           // multiple of the font size
+
+    ->text(20, 20, 'Single line')               // align: left|center|right
+    ->text(105, 30, 'Centred on x', 'center')
+    ->textBox(20, 40, 80, $longText, 'justify') // wraps to 80 units; left|center|right|justify
+    ->paragraph('Flows from the cursor and moves it down', 'left', spaceAfter: 4);
+
+$page->textWidth('How wide?');                  // in document units
+$page->cursor(); $page->setCursor(100);         // where paragraph() writes next
+```
+
+`textBox()` accepts `null` as `y` to start at the cursor. Both `textBox()`
+and `paragraph()` advance the cursor past what they wrote.
+
+### Shapes and colour
+
+```php
+$page
+    ->fillColor('#fde68a')->strokeColor('rgb(180 83 9)')
+    ->lineWidth(0.5)->dash([2, 1])              // dash() with no arguments resets
+    ->line(10, 10, 100, 10)
+    ->rect(10, 20, 50, 30, 'FS', 3)             // style: S stroke, F fill, FS both; radius or [tl,tr,br,bl]
+    ->circle(80, 35, 10, 'F')
+    ->ellipse(120, 35, 20, 10)
+    ->polygon([[150, 50], [170, 20], [190, 50]], 'FS');
+```
+
+Colours accept everything CSS does (hex, `rgb()`, `hsl()`, `hwb()` and named
+colours) plus print colours `cmyk(0, 0.5, 1, 0)` and `gray(0.4)`. CMYK is
+written as real DeviceCMYK, not converted to RGB.
+
+### Gradients, opacity and transforms
+
+```php
+use Callismart\PhpPdf\Graphics\Gradient;
+
+$page->gradient(10, 10, 100, 30, ['#1e3a8a', '#3b82f6'], 90);           // linear, angle in degrees
+$page->gradient(10, 50, 100, 30, [[0, 'red'], [0.3, 'gold'], [1, 'blue']]);
+$page->gradient(10, 90, 60, 60, Gradient::radial(['white', 'navy']), radius: 30);
+
+$page->withOpacity(0.4, fn (Page $p) => $p->fillColor('blue')->circle(50, 50, 20, 'F'));
+$page->rotated(-30, 100, 100, fn (Page $p) => $p->text(100, 100, 'Tilted', 'center'));
+```
+
+Opacity nests: a 50% group inside a 50% group renders at 25%.
+
+### Images on a page
+
+```php
+$page->image('photo.jpg', 10, 10, 80);                      // height from aspect ratio
+$page->image('logo.png', 10, 10, null, 15);                 // width from aspect ratio
+$page->image('chart.png', 10, 10, 80, 40, fit: true);       // contain within box, centred
+$page->image('data:image/png;base64,...', 10, 10, 20);
+```
+
+### HTML inside a fluent page
+
+```php
+$page->html('<p style="color:red">Rich <b>text</b> here</p>', x: 20, y: 60, width: 120);
+```
+
+The fragment is laid out into that box and the page cursor moves below it.
+Use `$doc->html()` to paginate a whole document instead.
+
+### Low-level canvas
+
+`$page->canvas()` exposes the `Graphics\Canvas` in points, with raw path
+operators (`moveTo`, `lineTo`, `curveTo`, `closePath`, `fill`, `stroke`,
+`clip`), `save`/`restore` and transforms. Use it for custom graphics such as
+charts.
+
+---
+
+## HTML and CSS
+
+```php
+use Callismart\PhpPdf\Document;
+use Callismart\PhpPdf\Html\HtmlOptions;
+
+// One call
+Document::fromHtml($html)->save('out.pdf');
+
+// With options and an existing document
+$doc = Document::create('A4')->setTitle('Report');
+$doc->html($html, HtmlOptions::create()
+    ->basePath(__DIR__ . '/templates')   // resolve relative src/href here
+    ->css('body { font-size: 11pt }')    // extra CSS applied after the document's own
+    ->media('print')                     // @media evaluation (default: print)
+    ->pageSize('A4 landscape')           // overrides @page size
+    ->margins('2cm 1.5cm')               // overrides @page margin
+    ->headingBookmarks(true)             // h1–h6 become PDF bookmarks (default on)
+    ->importMetadata(true));             // <title>, <meta>, <html lang> → PDF metadata (default on)
+
+$doc->htmlFile('templates/invoice.html'); // basePath defaults to the file's directory
+```
+
+HTML can be called more than once. Each call starts on a new page.
+
+### Pagination
+
+Content is laid out as one continuous flow and then split into pages.
+- Lines, table rows, images and other unbreakable boxes are never cut in half.
+  They move to the next page.
+- Table `<thead>` rows repeat on every page the table spans.
+- `break-before`, `break-after` and the legacy `page-break-*` properties force
+  page breaks.
+- `break-inside: avoid` keeps a block together when it fits on a page.
+- Headings are kept with the content that follows them.
+- `position: fixed` elements repeat on every page, which suits letterheads
+  and backgrounds.
+
+### `@page` and margin boxes
+
+```css
+@page {
+  size: A4 portrait;              /* or Letter, 210mm 297mm, landscape */
+  margin: 25mm 20mm;
+  @top-left     { content: "ACME Corp"; font: 9pt Helvetica; color: #666 }
+  @top-right    { content: element(doc-title) }               /* running element */
+  @bottom-center{ content: "Page " counter(page) " of " counter(pages) }
+}
+h1.title { position: running(doc-title) }
+```
+
+All 16 margin boxes are supported (`@top-left-corner` … `@bottom-right-corner`,
+`@left-top` … `@right-bottom`). Running elements (`position: running(name)`
+plus `element(name)`) let a margin box show styled HTML that is defined in the
+document, including images.
+
+### Metadata from HTML
+
+With `importMetadata` on (the default), these map to PDF metadata:
+
+| HTML | PDF |
+|---|---|
+| `<title>` | Title |
+| `<meta name="author">` (comma-separated) | Author(s) |
+| `<meta name="description">` | Subject |
+| `<meta name="keywords">` | Keywords |
+| `<meta name="generator">` | Creator |
+| `<meta name="copyright">` | Copyright |
+| `<html lang>` | Lang |
+
+Values you set on the `Document` before calling `html()` take precedence.
+
+---
+
+## Fonts
+
+### Built-in fonts
+
+The 14 standard PDF fonts are always available and need no embedding:
+`helvetica`, `times`, `courier`, `symbol` and `zapfdingbats`, each with
+bold/italic variants where they exist. Common CSS family names map onto them:
+
+| You write | You get |
+|---|---|
+| `Arial`, `sans-serif`, `system-ui`, `Roboto`, `Inter`, `Open Sans`, `Verdana`… | Helvetica |
+| `serif`, `Times New Roman`, `Georgia`, `Garamond`… | Times |
+| `monospace`, `Courier New`, `Consolas`, `Menlo`… | Courier |
+
+Built-in fonts only cover Windows-1252 characters (Western European). For
+anything else, such as Cyrillic, Greek, CJK, arrows or emoji symbols,
+register a TrueType/OpenType font.
+
+### Custom fonts
+
+```php
+$doc->registerFont('Inter', 'fonts/Inter-Regular.ttf');
+$doc->registerFont('Inter', 'fonts/Inter-Bold.ttf', 700);
+$doc->registerFont('Inter', 'fonts/Inter-Italic.ttf', 400, 'italic');
+
+$doc->registerFontFamily('Lora', [
+    'regular'    => 'fonts/Lora-Regular.ttf',
+    'bold'       => 'fonts/Lora-Bold.ttf',
+    'italic'     => 'fonts/Lora-Italic.ttf',
+    'bolditalic' => 'fonts/Lora-BoldItalic.ttf',
+]);
+
+$doc->registerFontDirectory('fonts/');   // reads family/weight/style from each file
+$doc->setDefaultFont('Inter');           // used when nothing else is specified
+$doc->fonts()->alias('Brand', 'Inter');  // extra names for a family
+```
+
+In HTML you can use `@font-face`:
+
+```css
+@font-face { font-family: "Brand"; src: url("fonts/Brand.woff2") format("woff2"), url("fonts/Brand.ttf"); font-weight: 400 }
+@font-face { font-family: "Brand"; src: url("fonts/Brand-Bold.ttf"); font-weight: 700 }
+body { font-family: Brand, sans-serif }
+```
+
+Sources the engine can't read (WOFF/WOFF2) are skipped, and the next `src`
+entry is tried.
+
+**How fonts are embedded:**
+- `.ttf` fonts and TrueType-outline `.otf` fonts are **subset**, so only the
+  glyphs you use are embedded. A 700 KB font typically adds a few kilobytes.
+- Text stays selectable and searchable, because a ToUnicode map is written
+  for every font.
+- CFF-outline `.otf` fonts are embedded whole.
+- `.ttc` collections are supported.
+- Fonts whose licence forbids embedding (`fsType` restricted) are rejected
+  with a `PdfException`, so you never ship a licence violation by accident.
+
+**Font selection** follows CSS: the nearest available weight is chosen, and
+italic falls back to oblique and then normal. If a family has no bold or
+italic file, bold and italic are synthesised (stroke-emboldening and skew).
+
+**Fallback fonts** handle characters the chosen font lacks:
+
+```php
+$doc->registerFont('Noto', 'NotoSans-Regular.ttf')
+    ->registerFont('NotoCJK', 'NotoSansCJK-Regular.ttc')
+    ->setFallbackFonts('Noto', 'NotoCJK');
+```
+
+Text is split per character into runs of the first font that has each glyph.
+This applies to both the fluent API and HTML. Kerning from the font's `kern`
+table is applied automatically.
+
+---
+
+## Images
+
+| Format | Handling |
+|---|---|
+| JPEG (RGB, greyscale, CMYK) | embedded as-is (DCTDecode) with no recompression |
+| PNG (all colour types, 8/16-bit, palette, alpha, tRNS) | decoded natively; alpha becomes a soft mask |
+| GIF, BMP, WebP, interlaced PNG | converted through GD (when installed) |
+
+Images used more than once, whether on many pages or in many `<img>` tags,
+are embedded only once. Load an image explicitly to reuse it or to read its
+size:
+
+```php
+$logo = $doc->loadImage('logo.png');      // path, data: URI or raw bytes
+$logo->width; $logo->height;              // pixels
+$page->image($logo, 10, 10, 30);
+```
+
+In HTML, `<img>` supports `width`/`height` attributes and CSS, `object-fit`
+and `object-position`. CSS `background-image` supports `url()`,
+`linear-gradient()`, `radial-gradient()` and multiple layers with
+`background-size`, `background-position` and `background-repeat`. A missing
+image renders its `alt` text.
+
+---
+
+## Watermarks
+
+```php
+use Callismart\PhpPdf\Watermark;
+
+$doc->watermark(
+    Watermark::text('CONFIDENTIAL')
+        ->font('helvetica', 700)       // family, weight, style
+        ->fontSize(72)                 // pt
+        ->color('#dc2626')
+        ->opacity(0.15)
+        ->rotate(45)                   // degrees, counter-clockwise
+);
+
+$doc->watermark(Watermark::image('logo.png')->width(0.5)->opacity(0.1));   // width as a fraction of the page
+
+$doc->watermark(Watermark::text('DRAFT')->outlined()->position('top-right', -30, 30)->onPages('first'));
+
+$doc->watermark(Watermark::text('© ACME')->tiled(gap: 60)->fontSize(10)->opacity(0.05)->behindContent());
+```
+
+| Option | Values |
+|---|---|
+| `position()` | `center` (default), `top`, `bottom`, `left`, `right`, `top-left`, `top-right`, `bottom-left`, `bottom-right`, plus x/y offsets in pt |
+| `onPages()` | `'all'`, `'first'`, `'odd'`, `'even'`, `[1, 3, 5]`, or `fn (int $page, int $total): bool` |
+| `behindContent()` | draw under the page content instead of over it |
+| `tiled()` | repeat across the page with the given gap (pt) |
+| `outlined()` | stroke the text instead of filling it |
+
+Any number of watermarks can be combined.
+
+---
+
+## Headers, footers and page numbers
+
+```php
+$doc->pageNumbers();                                       // "Page 1 of 3", bottom centre
+$doc->pageNumbers('{page} / {pages}', 'bottom-right', fontSize: 8, color: '#999', startAt: 2);
+
+$doc->header(function (Page $page, int $number, int $total) {
+    $page->font('helvetica', 9)->textColor('#666')->text(20, 10, 'ACME Corp — Annual report');
+    $page->strokeColor('#ddd')->line(20, 15, $page->width() - 20, 15);
+});
+
+$doc->footer(fn (Page $p, int $n) => $n > 1 ? $p->text(20, $p->height() - 10, 'Continued') : null);
+```
+
+Callbacks run at render time on every page, so `$total` is always correct.
+For HTML documents, `@page` margin boxes are often the more natural choice
+(see above).
+
+---
+
+## Metadata
+
+Metadata is written to both the classic **Info dictionary** and an **XMP
+metadata stream** (Dublin Core, XMP, PDF and XMP Rights schemas). Tools
+that read either one see the same values.
+
+```php
+$doc->setTitle('Quarterly report')               // Unicode-safe
+    ->setAuthor('Jane Doe', 'John Roe')          // multiple authors stay separate in XMP
+    ->setSubject('Financial results')
+    ->setKeywords(['finance', 'Q4'])             // or 'finance, Q4'
+    ->setCreator('Reporting service v3')         // the application that made the content
+    ->setProducer('My App')                      // default: "Callismart PHP-PDF"
+    ->setLanguage('en-GB')                       // document /Lang, also used by screen readers
+    ->setCopyright('© 2026 ACME Ltd', 'https://acme.example/terms')  // XMP rights + Marked=true
+    ->setCreationDate('2026-01-15T09:00:00Z')    // defaults to now
+    ->setMeta('Department', 'Finance')           // custom fields: Info dict + XMP pdfx namespace
+    ->setMeta('Classification', 'Internal');
+
+$m = $doc->metadata();                           // the Metadata object for less common fields
+$m->setModificationDate(new DateTimeImmutable())
+  ->setTrapped(false)
+  ->setDocumentId('3f2b…')                       // stable xmpMM:DocumentID across versions
+  ->addKeyword('audited');
+$m->fill(['title' => '…', 'author' => '…', 'Custom' => '…']);  // bulk set from an array
+```
+
+---
+
+## Bookmarks and links
+
+```php
+// Bookmarks (document outline)
+$doc->addPage()->bookmark('Chapter 1');
+$doc->addPage()->bookmark('Section 1.1', level: 1);
+$doc->bookmark('Appendix', page: 5);
+
+// Links on a page
+$page->link(20, 50, 40, 6, 'https://example.com');     // external URL
+$page->linkToPage(20, 60, 40, 6, page: 3, top: 0);     // internal page
+$page->link(20, 70, 40, 6, '#totals');                 // named destination (an HTML id)
+```
+
+In HTML:
+- `<a href="https://…">` becomes a URI link.
+- `<a href="#id">` jumps to the element with that `id`.
+- `h1`–`h6` become a nested bookmark tree. Turn this off with
+  `headingBookmarks(false)`.
+
+---
+
+## Output
+
+```php
+$doc->save('/path/out.pdf');                  // write a file
+$bytes = $doc->output();                      // the PDF as a string
+$b64 = $doc->toBase64();                      // e.g. for JSON APIs or email attachments
+$doc->stream('invoice.pdf');                  // send headers + body, inline in the browser
+$doc->stream('invoice.pdf', inline: false);   // force a download
+```
+
+With a PSR-7 or framework response, use `output()`:
+
+```php
+return new Response($doc->output(), 200, ['Content-Type' => 'application/pdf']);
+```
+
+The output is PDF 1.7 with a cross-reference table. Content streams, fonts
+and images are compressed with Flate unless you call `setCompression(false)`
+(useful for debugging).
+
+---
+
+## Security
+
+HTML often comes from templates that include user data, so resource loading
+is **locked down by default**:
+
+- **Remote URLs are not fetched** unless you call `allowRemote()`. When it is
+  on, only `http`/`https` are used, with a timeout (`remoteTimeout`, default
+  10 s).
+- **Local files** are read only from inside `basePath` and any directories
+  you add with `allowPath()`. With neither set, the current working
+  directory is the only root. Paths are canonicalised, so `../` and symlinks
+  don't escape. `data:` URIs always work.
+- Stream wrappers such as `php://`, `phar://` and `ftp://` are never
+  followed. `file://` URLs go through the same path check as plain paths.
+- Scripts, forms and external entities are not executed or resolved.
+
+```php
+HtmlOptions::create()
+    ->basePath('/app/templates')                    // relative URLs resolve here; also an allowed root
+    ->allowPath('/app/public/images', '/app/storage/fonts')
+    ->allowRemote(false);
+```
+
+Escape user content before putting it into HTML (`htmlspecialchars`), just
+as you would for a browser.
+
+---
+
+## CSS support reference
+
+### Selectors
+
+Type, class, ID, universal, attribute (`[a]`, `=`, `~=`, `|=`, `^=`, `$=`,
+`*=`, `i` flag), descendant, child (`>`), adjacent (`+`) and sibling (`~`)
+selectors are supported.
+
+Pseudo-classes: `:root`, `:first-child`, `:last-child`, `:only-child`,
+`:first-of-type`, `:last-of-type`, `:only-of-type`, `:nth-child()`,
+`:nth-last-child()`, `:nth-of-type()`, `:nth-last-of-type()` (with `An+B`,
+`odd` and `even`), `:empty`, `:not()`, `:is()`, `:where()`, `:has()`,
+`:link`, `:any-link`, `:checked`, `:disabled`, `:enabled` and `:lang()`.
+
+Pseudo-elements: `::before`, `::after` and `::marker`.
+
+Specificity, `!important`, source order and the user-agent/author origins
+follow the cascade specification.
+
+### At-rules
+
+| Rule | Support |
+|---|---|
+| `@media` | `print`, `screen`, `all`, `and`/`not`/`only`, comma lists; `width`, `height` (with `min-`/`max-`) and `orientation`, evaluated against the page content area |
+| `@page` | `size`, `margin`, `background`, 16 margin boxes |
+| `@font-face` | `font-family`, `src` (`url()`, `local()`, `format()`), `font-weight`, `font-style` |
+| `@import` | local and (if allowed) remote, with media queries |
+| `@supports` | evaluated against supported properties |
+| `@layer` | layers flattened in order |
+
+### Values
+
+- **Units:** `px`, `pt`, `pc`, `in`, `cm`, `mm`, `Q`, `em`, `rem`, `ex`,
+  `ch`, `%`, `vw`, `vh`, `vmin`, `vmax`. 1px = 0.75pt (96 dpi).
+- **Math:** `calc()`, `min()`, `max()` and `clamp()`, nested and mixing units.
+- **Custom properties:** `--x: …` with `var(--x, fallback)`; inherited and
+  resolved recursively.
+- **Colours:** hex (3/4/6/8 digits), `rgb()`/`rgba()`, `hsl()`/`hsla()`
+  (comma and space syntax), `hwb()`, the 148 named colours, `transparent`,
+  `currentColor`, `cmyk()` and `gray()`.
+- **Keywords:** `inherit`, `initial`, `unset`.
+
+### Properties
+
+| Area | Properties |
+|---|---|
+| Box model | `margin-*`, `padding-*`, `border-*` (solid, dashed, dotted, double), `border-radius` (elliptical), `box-sizing`, `width`, `height`, `min-*`, `max-*`, `aspect-ratio`, `overflow` (hidden clips) |
+| Display | `block`, `inline`, `inline-block`, `flex`, `inline-flex`, `grid`, `inline-grid`, `table` and all `table-*`, `list-item`, `none`, `contents` |
+| Positioning | `position: static / relative / absolute / fixed / running()`, `top/right/bottom/left`, `z-index`, `float`, `clear` |
+| Flexbox | `flex-direction`, `flex-wrap`, `flex-grow/shrink/basis`, `flex`, `order`, `justify-content`, `align-items`, `align-self`, `align-content`, `gap` |
+| Grid | `grid-template-columns/rows` (`px`, `%`, `fr`, `auto`, `min-content`, `max-content`, `minmax()`, `repeat()`), `grid-column`, `grid-row` (line numbers and `span`), `grid-auto-rows`, `gap`, `justify-items`, `align-items` |
+| Tables | `border-collapse`, `border-spacing`, `table-layout` (auto, fixed), `caption-side`, `vertical-align`, `colspan`, `rowspan`, `<col>` widths |
+| Text | `font-*`, `font` shorthand, `line-height`, `color`, `text-align` (incl. `justify`), `text-align-last`, `text-indent`, `text-transform`, `text-decoration` (line, style, colour, thickness), `text-shadow`, `letter-spacing`, `word-spacing`, `white-space` (all values), `word-break`, `overflow-wrap`, `vertical-align` (sub, super, top, middle, bottom, lengths) |
+| Backgrounds | `background` shorthand, `background-color`, `background-image` (`url()`, `linear-gradient()`, `radial-gradient()`, multiple layers), `background-size` (`cover`, `contain`, lengths), `background-position`, `background-repeat` |
+| Effects | `opacity`, `box-shadow` (offset, blur approximated, spread, multiple), `visibility` |
+| Lists | `list-style-type` (disc, circle, square, decimal, decimal-leading-zero, lower/upper-alpha, lower/upper-roman, lower-greek, none), `list-style-position`, `<ol start>`, `<li value>`, `reversed` |
+| Generated content | `content` with strings, `attr()`, `open-quote`/`close-quote`, `counter(page)`, `counter(pages)` |
+| Paged media | `break-before/after/inside`, `page-break-*`, `@page`, margin boxes, running elements |
+| Images | `object-fit`, `object-position` |
+
+### HTML elements
+
+All HTML5 block and inline elements have browser-like default styles,
+including `<table>` with `<thead>`/`<tbody>`/`<tfoot>`/`<caption>`/`<colgroup>`,
+lists, `<pre>`, `<code>`, `<blockquote>`, `<hr>`, `<sub>`/`<sup>`, `<mark>`,
+`<small>`, `<figure>`, `<details>` and `<img>`. Form controls (`input`,
+`checkbox`, `radio`, `select`, `textarea`, `button`) render as static boxes
+showing their values.
+
+---
+
+## Limitations
+
+These are the honest gaps, so you can decide before you build on it:
+
+- **No complex text shaping.** Arabic, Hebrew (RTL), Indic and similar
+  scripts that need OpenType GSUB/GPOS shaping or bidi reordering will not
+  render correctly. Latin, Cyrillic, Greek and CJK work. Ligatures are not
+  applied.
+- **No SVG**, neither in `<img>` nor inline `<svg>`. Rasterise it to PNG
+  first.
+- **No WOFF/WOFF2 fonts.** Use the TTF/OTF originals.
+- **Not yet supported in CSS:** `transform`, multi-column layout
+  (`column-count`), custom counters (`counter-reset` / `counter-increment`),
+  `@page :first/:left/:right` selectors, `orphans`/`widows`,
+  repeating `<tfoot>`, `:nth-child(… of S)`,
+  `hyphens: auto`, `text-overflow`, `outline`, `filter`, and blend modes.
+- **Grid:** explicit placement and spans work. Named areas
+  (`grid-template-areas`) and dense auto-placement do not.
+- **Tables:** rows taller than a page are moved, not split.
+- **No encryption, digital signatures, forms (AcroForm) or PDF/A output**
+  yet. The writer is designed to allow them later.
+
+---
+
+## Development
+
+```bash
+composer install
+vendor/bin/phpunit
+```
+
+The suite checks that every PDF's cross-reference table points at real
+objects. When `pdftotext` (poppler-utils) is installed, it also extracts the
+text to confirm what a reader actually sees. Font tests use DejaVu Sans
+from `/usr/share/fonts/truetype/dejavu/` and are skipped if it is missing.
+
+### Architecture
+
+```
+src/
+├── Document.php, Page.php        Fluent API
+├── Metadata.php, Watermark.php   Info/XMP metadata, watermarks
+├── Color.php, PageSize.php, Unit.php
+├── Writer/                       PDF objects, serialiser, xref, compression
+├── Font/                         Core-14 metrics, TrueType parser, subsetter, font matching
+├── Image/                        JPEG/PNG decoding, alpha masks, GD conversion
+├── Graphics/                     Canvas (content stream builder), gradients, resources
+└── Html/
+    ├── HtmlRenderer.php          Entry point: parse, cascade, layout, paint, paginate
+    ├── HtmlOptions.php
+    ├── Css/                      Tokeniser/parser, selectors, cascade, computed values
+    └── Layout/                   Box tree, block/inline/flex/grid/table layout, painter
+```
+
+## License
+
+MIT. See [LICENSE](LICENSE).

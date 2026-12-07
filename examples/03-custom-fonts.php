@@ -14,6 +14,7 @@ declare(strict_types=1);
 require __DIR__ . '/../vendor/autoload.php';
 
 use Callismart\PhpPdf\Document;
+use Callismart\PhpPdf\Html\HtmlOptions;
 
 @mkdir(__DIR__ . '/output');
 
@@ -50,7 +51,7 @@ $doc->addPage()
           .demo b { color: #b45309 }
         </style>
         <div class="demo">The same font through <b>@font-face</b> in an HTML fragment: Ελληνικά, Русский.</div>
-        HTML, 50, 200, 450);
+        HTML, 50, 200, 450, HtmlOptions::create()->allowPath(dirname($regular)));
 
 $doc->save(__DIR__ . '/output/03-custom-fonts.pdf');
 echo "Wrote examples/output/03-custom-fonts.pdf\n";

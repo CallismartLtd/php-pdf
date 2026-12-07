@@ -23,6 +23,7 @@ final class CssParser
         private readonly string $medium = 'print',
         private readonly ?\Closure $importer = null,
         private readonly float $viewportWidth = 595.0,
+        private readonly float $viewportHeight = 842.0,
     ) {
     }
 
@@ -220,11 +221,16 @@ final class CssParser
             return in_array($feature, ['color', 'orientation', 'width', 'height'], true);
         }
         [$name, $value] = array_map('trim', explode(':', $feature, 2));
-        $px = Value::toPoints($value, 12, 12) ?? 0;
+        // The viewport is in CSS px; toPoints() gives pt (1px = 0.75pt).
+        $px = (Value::toPoints($value, 12, 12) ?? 0) / 0.75;
         return match ($name) {
             'min-width' => $this->viewportWidth >= $px,
             'max-width' => $this->viewportWidth <= $px,
-            'orientation' => $value === 'portrait',
+            'width' => abs($this->viewportWidth - $px) < 0.5,
+            'min-height' => $this->viewportHeight >= $px,
+            'max-height' => $this->viewportHeight <= $px,
+            'height' => abs($this->viewportHeight - $px) < 0.5,
+            'orientation' => strtolower($value) === ($this->viewportHeight >= $this->viewportWidth ? 'portrait' : 'landscape'),
             'prefers-color-scheme' => $value === 'light',
             default => false,
         };

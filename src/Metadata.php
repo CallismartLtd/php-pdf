@@ -100,6 +100,11 @@ final class Metadata
     }
 
     /** The application that created the original content. */
+    public function creator(): ?string
+    {
+        return $this->creator;
+    }
+
     public function setCreator(string $creator): self
     {
         $this->creator = $creator;

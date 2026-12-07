@@ -30,6 +30,11 @@ final class HtmlTest extends TestCase
         $this->assertStringContainsString('/Author (Alice; Bob)', $pdf);
         $this->assertStringContainsString('/Subject (Desc)', $pdf);
         $this->assertStringContainsString('/Lang (fr)', $pdf);
+        $own = Document::create()->setTitle('Mine')->setCreator('App');
+        $own->html('<title>Theirs</title><meta name="generator" content="CMS"><p>x</p>');
+        $pdf = $own->output();
+        $this->assertStringContainsString('/Title (Mine)', $pdf);
+        $this->assertStringContainsString('/Creator (App)', $pdf);
     }
 
     public function testForcedPageBreaksAndPageRule(): void
@@ -81,7 +86,7 @@ final class HtmlTest extends TestCase
             .f { display: flex; gap: 10px } .f div { flex: 1; background: #eee }
             .g { display: grid; grid-template-columns: 100px 1fr; gap: 4px }</style>
             <div class='f'><div>Ä</div><div>Ж</div></div><div class='g'><div>a</div><div>b</div></div>";
-        $pdf = Document::fromHtml($html)->output();
+        $pdf = Document::fromHtml($html, HtmlOptions::create()->allowPath(dirname($font)))->output();
         $this->assertValidPdf($pdf);
         $this->assertStringContainsString('DejaVuSans', $pdf);
         $text = $this->pdftotext($pdf);
@@ -109,6 +114,21 @@ final class HtmlTest extends TestCase
         $this->assertStringContainsString('(Missing) Tj', $this->streams($pdf));
     }
 
+    public function testFilesOutsideAllowedRootsAreNotRead(): void
+    {
+        $font = $this->requireFont();
+        $html = "<style>@font-face{font-family:B;src:url('{$font}')} p{font-family:B}</style><p>x</p>";
+        // cwd is the project root, the font lives elsewhere: denied
+        $this->assertStringNotContainsString('DejaVuSans', Document::fromHtml($html)->output());
+        $opts = HtmlOptions::create()->basePath(__DIR__);
+        $this->assertStringNotContainsString('DejaVuSans', Document::fromHtml($html, $opts)->output());
+        // traversal out of basePath is denied too
+        $rel = str_repeat('../', 10) . ltrim($font, '/');
+        $html2 = "<style>@font-face{font-family:B;src:url('{$rel}')} p{font-family:B}</style><p>x</p>";
+        $this->assertStringNotContainsString('DejaVuSans', Document::fromHtml($html2, $opts)->output());
+        $this->assertStringContainsString('DejaVuSans', Document::fromHtml($html, HtmlOptions::create()->allowPath(dirname($font)))->output());
+    }
+
     public function testRestrictedPathsAreNotRead(): void
     {
         $opts = HtmlOptions::create()->allowPath(sys_get_temp_dir() . '/definitely-not-here');
@@ -130,9 +150,20 @@ final class HtmlTest extends TestCase
         $font = $this->requireFont();
         $html = "<style>@font-face{font-family:B;src:url('{$font}')} div{font-family:B}</style>"
             . "<div>a <b>bold</b> <span style='letter-spacing:2px'>wide</span> after</div>";
-        $content = $this->streams(Document::fromHtml($html)->output());
+        $content = $this->streams(Document::fromHtml($html, HtmlOptions::create()->allowPath(dirname($font)))->output());
         $this->assertMatchesRegularExpression('/q\nBT\n[^Q]*2 Tr\n[^Q]*ET\nQ\n/', $content);
         $this->assertMatchesRegularExpression('/q\nBT\n[^Q]*Tc\n[^Q]*ET\nQ\n/', $content);
+    }
+
+    public function testMediaQueriesUseThePageArea(): void
+    {
+        $html = '<style>p{display:none} @page{size:A4 landscape} @media (orientation: landscape){.l{display:block}}'
+            . '@media (orientation: portrait){.p{display:block}} @media (max-width: 300px){.n{display:block}}</style>'
+            . '<p class="l">LAND</p><p class="p">PORT</p><p class="n">NARROW</p>';
+        $content = $this->streams(Document::fromHtml($html)->output());
+        $this->assertStringContainsString('(LAND) Tj', $content);
+        $this->assertStringNotContainsString('(PORT) Tj', $content);
+        $this->assertStringNotContainsString('(NARROW) Tj', $content);
     }
 
     public function testMalformedHtmlDoesNotCrash(): void

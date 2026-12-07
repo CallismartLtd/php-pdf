@@ -43,12 +43,25 @@ final class HtmlRenderer
     {
         $dom = $this->parse($html);
         $htmlEl = $this->rootElement($dom);
+        // Media queries depend on the page area, which @page itself can
+        // change: parse with the default geometry, then again if it moved.
+        $defaults = $this->pageSetup([]);
+        Value::$viewportWidth = $defaults[0]->width - $defaults[1][1] - $defaults[1][3];
+        Value::$viewportHeight = $defaults[0]->height - $defaults[1][0] - $defaults[1][2];
         [$author, $pageRule] = $this->collectStyles($dom);
 
         // Page geometry: options > @page > document defaults
         [$size, $margins, $pageStyle, $marginBoxes] = $this->pageSetup($pageRule);
         $contentW = $size->width - $margins[1] - $margins[3];
         $contentH = $size->height - $margins[0] - $margins[2];
+        if (abs($contentW - Value::$viewportWidth) > 0.5 || abs($contentH - Value::$viewportHeight) > 0.5) {
+            Value::$viewportWidth = $contentW;
+            Value::$viewportHeight = $contentH;
+            [$author, $pageRule] = $this->collectStyles($dom);
+            [$size, $margins, $pageStyle, $marginBoxes] = $this->pageSetup($pageRule);
+            $contentW = $size->width - $margins[1] - $margins[3];
+            $contentH = $size->height - $margins[0] - $margins[2];
+        }
         if ($contentW <= 10 || $contentH <= 10) {
             throw new PdfException('Page margins leave no room for content');
         }
@@ -117,10 +130,10 @@ final class HtmlRenderer
     {
         $dom = $this->parse($html);
         $htmlEl = $this->rootElement($dom);
-        [$author] = $this->collectStyles($dom);
-        $this->registerFontFaces($author);
         Value::$viewportWidth = $width;
         Value::$viewportHeight = $page->size()->height;
+        [$author] = $this->collectStyles($dom);
+        $this->registerFontFaces($author);
         $resolver = new StyleResolver(self::uaSheet(), $author);
         $builder = new BoxBuilder($resolver, $this->doc->fonts(), $this->loader());
         $root = $builder->buildRoot($htmlEl);
@@ -175,7 +188,7 @@ final class HtmlRenderer
     {
         $parser = new CssParser($this->options->media, function (string $url): ?string {
             return $this->fetch($url);
-        }, Value::$viewportWidth / 0.75);
+        }, Value::$viewportWidth / 0.75, Value::$viewportHeight / 0.75);
         $sheet = new Stylesheet();
         $xpath = new \DOMXPath($dom);
         foreach ($xpath->query('//style | //link') ?: [] as $node) {
@@ -394,7 +407,7 @@ final class HtmlRenderer
                 'author' => $meta->authors() ?: $meta->setAuthor(...array_map('trim', explode(',', $content))),
                 'description', 'subject' => $meta->subject() ?? $meta->setSubject($content),
                 'keywords' => $meta->keywords() ?: $meta->setKeywords($content),
-                'generator', 'application-name' => $meta->setCreator($content),
+                'generator', 'application-name' => $meta->creator() ?? $meta->setCreator($content),
                 'copyright', 'dcterms.rights' => $meta->setCopyright($content),
                 default => null,
             };
@@ -517,14 +530,19 @@ final class HtmlRenderer
         return $data === false ? null : $data;
     }
 
+    /**
+     * Local files are only read from inside the allowed roots: the
+     * directories given to allowPath() plus basePath. With neither set,
+     * the current working directory is the only root.
+     */
     private function pathAllowed(string $real): bool
     {
         $allowed = $this->options->allowedPaths;
-        if (!$allowed) {
-            return true;
-        }
         if ($this->options->basePath !== null && !preg_match('#^https?://#i', $this->options->basePath)) {
             $allowed[] = $this->options->basePath;
+        }
+        if (!$allowed) {
+            $allowed[] = getcwd() ?: '.';
         }
         foreach ($allowed as $dir) {
             $d = realpath($dir);
