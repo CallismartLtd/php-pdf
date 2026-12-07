@@ -318,6 +318,12 @@ final class Image {
 
 	// ------------------------------------------------------------------
 
+	/** The colour space name (DeviceRGB, DeviceGray, DeviceCMYK, or Indexed for palette images). */
+	public function colorSpace() : string {
+		$cs = $this->dict['ColorSpace'] ?? 'DeviceRGB';
+		return ltrim( (string) ( is_array( $cs ) ? $cs[0] : $cs ), '/' );
+	}
+
 	public function hasAlpha() : bool {
 		return null !== $this->smask;
 	}

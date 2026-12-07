@@ -76,6 +76,29 @@ final class Resources {
 		};
 	}
 
+	/**
+	 * The fonts and images the output in $store refers to.
+	 *
+	 * @return array{fonts:list<FontInterface>,images:list<Image>}
+	 */
+	public function used( ObjectStore $store ) : array {
+		$out = ['fonts' => [], 'images' => []];
+		if ( $this->refStore !== $store ) {
+			return $out;
+		}
+		foreach ( $this->fonts as [$name, $font] ) {
+			if ( isset( $this->refs[$name] ) ) {
+				$out['fonts'][] = $font;
+			}
+		}
+		foreach ( $this->images as [$name, $image] ) {
+			if ( isset( $this->refs[$name] ) ) {
+				$out['images'][] = $image;
+			}
+		}
+		return $out;
+	}
+
 	/** Write every referenced resource into the store. */
 	public function writeAll( ObjectStore $store ) : void {
 		if ( $this->refStore !== $store ) {

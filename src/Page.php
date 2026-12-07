@@ -629,6 +629,72 @@ final class Page {
 		return $this;
 	}
 
+	// ------------------------------------------------------------------
+	// Form fields
+	// ------------------------------------------------------------------
+
+	/**
+	 * A text box the reader can type into.
+	 *
+	 * @param array<string,mixed> $options see Form\Field and Form\TextField:
+	 *        multiline, password, maxLength, tooltip, required, readOnly, font,
+	 *        fontSize, color, background, border, borderWidth, align
+	 */
+	public function textField( string $name, float $x, float $y, float $w, float $h, string $value = '', array $options = [] ) : self {
+		$field = new Form\TextField( $name, $options );
+		$field->value = $value;
+		$this->document->addField( $field );
+		$field->addWidget( $this->index, $this->pt( $x ), $this->pt( $y ), $this->pt( $w ), $this->pt( $h ) );
+		return $this;
+	}
+
+	/**
+	 * A check box, $size units square.
+	 *
+	 * @param array<string,mixed> $options exportValue, style (check, cross, circle, square, diamond) and the common options
+	 */
+	public function checkbox( string $name, float $x, float $y, float $size, bool $checked = false, array $options = [] ) : self {
+		$field = new Form\CheckBox( $name, $options );
+		$field->checked = $checked;
+		$this->document->addField( $field );
+		$field->addWidget( $this->index, $this->pt( $x ), $this->pt( $y ), $this->pt( $size ), $this->pt( $size ) );
+		return $this;
+	}
+
+	/**
+	 * One radio button of the group $name; buttons of a group share the
+	 * name and each has its own value. Options apply to the group and are
+	 * taken from its first button.
+	 *
+	 * @param array<string,mixed> $options style (circle by default), allowNone and the common options
+	 */
+	public function radio( string $name, string $value, float $x, float $y, float $size, bool $checked = false, array $options = [] ) : self {
+		$field = $this->document->field( $name );
+		if ( null === $field ) {
+			$field = new Form\RadioGroup( $name, $options );
+			$this->document->addField( $field );
+		} elseif ( ! $field instanceof Form\RadioGroup ) {
+			throw new Exception\PdfException( "A field named '{$name}' already exists and is not a radio group" );
+		}
+		$state = $field->addChoice( $value, $checked );
+		$field->addWidget( $this->index, $this->pt( $x ), $this->pt( $y ), $this->pt( $size ), $this->pt( $size ), $state );
+		return $this;
+	}
+
+	/**
+	 * A drop-down list, or a list box with ['list' => true].
+	 *
+	 * @param array<int|string,string> $choices labels, or value => label
+	 * @param string|list<string>|null $value selected value(s)
+	 * @param array<string,mixed> $options list, multiple, editable, sort and the common options
+	 */
+	public function select( string $name, float $x, float $y, float $w, float $h, array $choices, string|array|null $value = null, array $options = [] ) : self {
+		$field = new Form\ChoiceField( $name, $choices, $value, $options );
+		$this->document->addField( $field );
+		$field->addWidget( $this->index, $this->pt( $x ), $this->pt( $y ), $this->pt( $w ), $this->pt( $h ) );
+		return $this;
+	}
+
 	/**
 	 * Draw rotated content: the callback receives this page with a rotated
 	 * coordinate system (counter-clockwise degrees around (cx, cy)).

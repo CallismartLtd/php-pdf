@@ -4,6 +4,7 @@ declare( strict_types=1 );
 
 namespace Callismart\PhpPdf;
 
+use Callismart\PhpPdf\Conformance\PdfA;
 use Callismart\PhpPdf\Exception\PdfException;
 use Callismart\PhpPdf\Font\FontInterface;
 use Callismart\PhpPdf\Font\FontManager;
@@ -14,6 +15,8 @@ use Callismart\PhpPdf\Html\HtmlRenderer;
 use Callismart\PhpPdf\Image\Image;
 use Callismart\PhpPdf\Svg\SvgImage;
 use Callismart\PhpPdf\Security\Encryption;
+use Callismart\PhpPdf\Security\Signer;
+use Callismart\PhpPdf\Writer\PdfRaw;
 use Callismart\PhpPdf\Writer\ObjectStore;
 use Callismart\PhpPdf\Writer\PdfName;
 use Callismart\PhpPdf\Writer\PdfReference;
@@ -52,6 +55,16 @@ final class Document {
 	private array $imageCache = [];
 	private bool $compress = true;
 	private ?Encryption $encryption = null;
+	private ?PdfA $pdfa = null;
+	private ?Signer $signer = null;
+	/** @var array{page:int,rect:array{float,float,float,float}}|null where a visible signature goes (points) */
+	private ?array $signatureSpot = null;
+	/** Written in place of the byte ranges until the file is signed (same length as the real value). */
+	private const BYTE_RANGE_PLACEHOLDER = '[0 9999999999 9999999999 9999999999]';
+	/** @var array<string,Form\Field> form fields by name */
+	private array $fields = [];
+	/** @var list<array{name:string,data:string,mime:string,description:string,relationship:string,modified:\DateTimeInterface}> */
+	private array $attachments = [];
 	private ?string $pageLayout = null;
 	private ?string $pageMode = null;
 	/** @var array<string,mixed> */
@@ -144,6 +157,113 @@ final class Document {
 		}
 		$this->encryption = $enc;
 		return $this;
+	}
+
+	/**
+	 * Produce a PDF/A archival file: "2b", "2u", "3b" or "3u".
+	 *
+	 * B guarantees the appearance, U also guarantees searchable Unicode
+	 * text. Part 3 allows any attached file (see attach()). Every font must
+	 * be embedded, so register a TrueType/OpenType font and make it the
+	 * default; the built-in fonts are refused. Call it before adding
+	 * content, so text is set in embeddable fonts. Rendering throws a
+	 * PdfException that lists anything not allowed.
+	 */
+	public function pdfA( string $level = '2b' ) : self {
+		$this->pdfa = PdfA::parse( $level );
+		// generic families (serif, monospace …) now resolve to the default font
+		$this->fonts->embeddedOnly();
+		return $this;
+	}
+
+	/** The PDF/A level, e.g. "PDF/A-2b", or null. */
+	public function conformance() : ?string {
+		return $this->pdfa?->name();
+	}
+
+	/**
+	 * Attach a file to the document (shown in the viewer's attachments
+	 * panel). With PDF/A-3, this is how e-invoices carry their XML.
+	 *
+	 * @param string $relationship how the file relates to the document:
+	 *                             Source, Data, Alternative, Supplement or Unspecified
+	 */
+	public function attach( string $path, ?string $name = null, ?string $mime = null, string $description = '', string $relationship = 'Unspecified' ) : self {
+		if ( ! is_file( $path ) || ! is_readable( $path ) ) {
+			throw new PdfException( "Attachment '{$path}' not found" );
+		}
+		$modified = ( new \DateTimeImmutable() )->setTimestamp( (int) filemtime( $path ) );
+		return $this->attachData( (string) file_get_contents( $path ), $name ?? basename( $path ), $mime, $description, $relationship, $modified );
+	}
+
+	/** Attach file contents given as a string. See attach(). */
+	public function attachData( string $data, string $name, ?string $mime = null, string $description = '', string $relationship = 'Unspecified', ?\DateTimeInterface $modified = null ) : self {
+		$rel = ucfirst( strtolower( $relationship ) );
+		if ( ! in_array( $rel, PdfA::RELATIONSHIPS, true ) ) {
+			throw new PdfException( "Unknown attachment relationship '{$relationship}': use " . implode( ', ', PdfA::RELATIONSHIPS ) );
+		}
+		$this->attachments[] = [
+			'name' => '' === $name ? 'attachment' : $name,
+			'data' => $data,
+			'mime' => $mime ?? self::mimeType( $name ),
+			'description' => $description,
+			'relationship' => $rel,
+			'modified' => $modified ?? new \DateTimeImmutable(),
+		];
+		return $this;
+	}
+
+	private static function mimeType( string $name ) : string {
+		return match ( strtolower( pathinfo( $name, PATHINFO_EXTENSION ) ) ) {
+			'xml' => 'text/xml', 'pdf' => 'application/pdf', 'txt' => 'text/plain', 'csv' => 'text/csv',
+			'json' => 'application/json', 'html', 'htm' => 'text/html', 'png' => 'image/png',
+			'jpg', 'jpeg' => 'image/jpeg', 'zip' => 'application/zip',
+			'xlsx' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+			'docx' => 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+			default => 'application/octet-stream',
+		};
+	}
+
+	/**
+	 * Digitally sign the document when it is output.
+	 *
+	 * Without a page the signature is invisible (it still shows in the
+	 * viewer's signature panel). With one, a box at (x, y) of size w × h
+	 * in document units shows who signed, when, and why.
+	 */
+	public function sign( Signer $signer, ?int $page = null, float $x = 0, float $y = 0, float $w = 0, float $h = 0 ) : self {
+		if ( ! extension_loaded( 'openssl' ) ) {
+			throw new PdfException( 'Digital signatures need the openssl extension' );
+		}
+		$this->signer = $signer;
+		$this->signatureSpot = null;
+		if ( null !== $page ) {
+			if ( $w <= 0 || $h <= 0 ) {
+				throw new PdfException( 'A visible signature needs a positive width and height' );
+			}
+			$pt = $this->unit->toPoints( ... );
+			$this->signatureSpot = ['page' => $page - 1, 'rect' => [$pt( $x ), $pt( $y ), $pt( $w ), $pt( $h )]];
+		}
+		return $this;
+	}
+
+	/** @internal register a form field (see Page::textField() and friends) */
+	public function addField( Form\Field $field ) : self {
+		if ( isset( $this->fields[$field->name] ) ) {
+			throw new PdfException( "A form field named '{$field->name}' already exists" );
+		}
+		$this->fields[$field->name] = $field;
+		return $this;
+	}
+
+	/** The form field with this name, to read or change it before output. */
+	public function field( string $name ) : ?Form\Field {
+		return $this->fields[$name] ?? null;
+	}
+
+	/** @return array<string,Form\Field> */
+	public function fields() : array {
+		return $this->fields;
 	}
 
 	public function setCompression( bool $compress ) : self {
@@ -472,6 +592,19 @@ final class Document {
 			$pageRefs[$i] = $store->reserve();
 		}
 		$total = count( $this->pages );
+		$forms = new Form\FormWriter( $store, $this->resources, $this->fonts );
+		$sigPage = null;
+		$sigWidget = null;
+		if ( null !== $this->signer ) {
+			$sigPage = max( 0, min( $this->signatureSpot['page'] ?? 0, $total - 1 ) );
+			$sigWidget = $store->reserve();
+		}
+		$widgets = [];
+		foreach ( $this->fields as $field ) {
+			foreach ( $field->widgets as $k => $w ) {
+				$widgets[$w['page']][] = [$field, $k];
+			}
+		}
 
 		foreach ( $this->pages as $i => $page ) {
 			$size = $page->size();
@@ -488,11 +621,12 @@ final class Document {
 
 			$streams = [];
 			$used = [];
-			foreach ( [$under, $page->mainCanvas(), $over] as $k => $canvas ) {
+			foreach ( [$under, $page->mainCanvas(), $over] as $canvas ) {
 				if ( $canvas->isEmpty() ) {
 					continue;
 				}
-				$content = 1 === $k ? "q\n" . $canvas->content() . "Q\n" : "q\n" . $canvas->content() . "Q\n";
+				$content = "q\n" . $canvas->content() . "Q\n";
+				$this->pdfa?->checkContent( $content, 'page ' . ( $i + 1 ) );
 				$streams[] = $store->addStream( $content );
 				foreach ( $canvas->usedResources() as $name ) {
 					$used[$name] = true;
@@ -507,7 +641,8 @@ final class Document {
 			foreach ( $page->annotations() as $a ) {
 				[$x, $y, $w, $h] = $a['rect'];
 				$rect = [$x, $size->height - $y - $h, $x + $w, $size->height - $y];
-				$annot = ['Type' => 'Annot', 'Subtype' => 'Link', 'Rect' => array_map( 'floatval', $rect ), 'Border' => [0, 0, 0]];
+				// F 4: printable, as PDF/A asks
+				$annot = ['Type' => 'Annot', 'Subtype' => 'Link', 'Rect' => array_map( 'floatval', $rect ), 'Border' => [0, 0, 0], 'F' => 4];
 				if ( isset( $a['uri'] ) ) {
 					$annot['A'] = ['S' => 'URI', 'URI' => PdfString::text( $a['uri'] )];
 				} elseif ( isset( $a['name'] ) ) {
@@ -525,6 +660,13 @@ final class Document {
 				$annots[] = $store->add( $annot );
 			}
 
+			foreach ( $widgets[$i] ?? [] as [$field, $k] ) {
+				$annots[] = $forms->widget( $field, $k, $pageRefs[$i], $size->height );
+			}
+			if ( $i === $sigPage && null !== $sigWidget ) {
+				$annots[] = $sigWidget;
+			}
+
 			$store->add( [
 				'Type' => 'Page',
 				'Parent' => $pagesRef,
@@ -536,10 +678,24 @@ final class Document {
 		}
 
 		$store->add( ['Type' => 'Pages', 'Kids' => array_values( $pageRefs ), 'Count' => $total], $pagesRef );
+		$sigRef = null;
+		if ( null !== $this->signer && null !== $sigWidget && null !== $sigPage ) {
+			$sigRef = $this->writeSignatureField( $store, $forms, $sigWidget, $pageRefs[$sigPage], $this->pages[$sigPage]->size()->height );
+		}
+		if ( null !== $this->pdfa ) {
+			$used = $this->resources->used( $store );
+			$this->pdfa->checkFonts( $used['fonts'] );
+			$this->pdfa->checkImages( $used['images'] );
+			$this->pdfa->checkAttachments( $this->attachments );
+			if ( null !== $this->encryption ) {
+				$this->pdfa->fail( 'PDF/A files cannot be encrypted; remove encrypt()' );
+			}
+			$this->pdfa->assertValid();
+		}
 		$this->resources->writeAll( $store );
 
 		$catalog = ['Type' => 'Catalog', 'Pages' => $pagesRef];
-		$xmp = $this->metadata->xmp();
+		$xmp = $this->metadata->xmp( null !== $this->pdfa ? [$this->pdfa->part, $this->pdfa->level] : null );
 		$catalog['Metadata'] = $metadataRef = $store->addStream( $xmp, ['Type' => 'Metadata', 'Subtype' => 'XML'], compress: false );
 		if ( null !== $this->metadata->language() ) {
 			$catalog['Lang'] = PdfString::text( $this->metadata->language() );
@@ -554,6 +710,16 @@ final class Document {
 		} elseif ( $this->pageMode ) {
 			$catalog['PageMode'] = $this->pageMode;
 		}
+		if ( null !== $this->pdfa ) {
+			$catalog['OutputIntents'] = $this->pdfa->outputIntents( $store );
+		}
+		$catalog['AcroForm'] = $forms->acroForm();
+		if ( null !== $sigRef && null !== $this->signer?->certification() ) {
+			$catalog['Perms'] = ['DocMDP' => $sigRef];
+		}
+		if ( $this->attachments ) {
+			[$catalog['Names']['EmbeddedFiles'], $catalog['AF']] = $this->writeAttachments( $store );
+		}
 		if ( $this->destinations ) {
 			$names = [];
 			$dests = $this->destinations;
@@ -564,7 +730,7 @@ final class Document {
 					$names[] = $this->dest( $pageRefs, $pi, $top );
 				}
 			}
-			$catalog['Names'] = ['Dests' => $store->add( ['Names' => $names] )];
+			$catalog['Names']['Dests'] = $store->add( ['Names' => $names] );
 		}
 		if ( 6 === $this->encryption?->revision() ) {
 			// AES-256 is PDF 2.0; in a 1.7 file it is Adobe extension level 8
@@ -582,10 +748,174 @@ final class Document {
 			if ( ! $this->encryption->metadataEncrypted() ) {
 				$plain[] = $metadataRef->id;
 			}
-			$store->encryptWith( $this->encryption, $plain );
+			// the signature value is never encrypted
+			$store->encryptWith( $this->encryption, $plain, null !== $sigRef ? [$sigRef->id] : [] );
 			$trailer['Encrypt'] = $encryptRef;
 		}
-		return $store->output( $catalogRef, $info, $trailer );
+		$pdf = $store->output( $catalogRef, $info, $trailer );
+		return null !== $sigRef && null !== $this->signer ? $this->applySignature( $pdf, $this->signer ) : $pdf;
+	}
+
+	/**
+	 * Write the signature value (with room for the signature), and the
+	 * signature field and its widget.
+	 */
+	private function writeSignatureField( ObjectStore $store, Form\FormWriter $forms, PdfReference $widget, PdfReference $page, float $pageHeight ) : PdfReference {
+		$signer = $this->signer;
+		$details = $signer->details();
+		$value = [
+			'Type' => 'Sig',
+			'Filter' => 'Adobe.PPKLite',
+			'SubFilter' => $signer->subFilter(),
+			'ByteRange' => new PdfRaw( self::BYTE_RANGE_PLACEHOLDER ),
+			'Contents' => new PdfRaw( '<' . str_repeat( '0', 2 * $signer->estimatedSize() ) . '>' ),
+			'M' => PdfString::text( Metadata::pdfDate( $signer->time() ) ),
+			'Name' => PdfString::text( (string) $details['name'] ),
+			'Reason' => null !== $details['reason'] ? PdfString::text( $details['reason'] ) : null,
+			'Location' => null !== $details['location'] ? PdfString::text( $details['location'] ) : null,
+			'ContactInfo' => null !== $details['contactInfo'] ? PdfString::text( $details['contactInfo'] ) : null,
+		];
+		if ( null !== $signer->certification() ) {
+			$value['Reference'] = [[
+				'Type' => 'SigRef',
+				'TransformMethod' => 'DocMDP',
+				'TransformParams' => ['Type' => 'TransformParams', 'P' => $signer->certification(), 'V' => new PdfName( '1.2' )],
+			]];
+		}
+		$sigRef = $store->add( $value );
+
+		$name = 'Signature1';
+		for ( $n = 2; isset( $this->fields[$name] ); $n++ ) {
+			$name = "Signature{$n}";
+		}
+		[$x, $y, $w, $h] = $this->signatureSpot['rect'] ?? [0.0, 0.0, 0.0, 0.0];
+		$store->add( [
+			'FT' => 'Sig',
+			'T' => PdfString::text( $name ),
+			'V' => $sigRef,
+			'Type' => 'Annot',
+			'Subtype' => 'Widget',
+			'Rect' => null === $this->signatureSpot ? [0, 0, 0, 0] : [$x, $pageHeight - $y - $h, $x + $w, $pageHeight - $y],
+			'F' => 4 | 128, // printable, locked
+			'P' => $page,
+			'AP' => ['N' => $this->signatureAppearance( $store, $signer, $w, $h )],
+		], $widget );
+		$forms->addField( $name, $widget );
+		$forms->markSigned();
+		return $sigRef;
+	}
+
+	/** The visible signature: who signed, when and why. */
+	private function signatureAppearance( ObjectStore $store, Signer $signer, float $w, float $h ) : PdfReference {
+		$canvas = new Canvas( $this->resources, $h );
+		if ( $w > 0 && $h > 0 ) {
+			$details = $signer->details();
+			$lines = ['Digitally signed by ' . $details['name'], 'Date: ' . self::displayTime( $signer->time() )];
+			foreach ( ['reason' => 'Reason', 'location' => 'Location'] as $k => $label ) {
+				if ( null !== $details[$k] ) {
+					$lines[] = "{$label}: {$details[$k]}";
+				}
+			}
+			$face = $this->fonts->resolve( $this->fonts->defaultFamily() );
+			$pad = min( 4.0, $h / 8 );
+			$size = min( 10.0, ( $h - 2 * $pad ) / ( count( $lines ) * 1.25 ) );
+			foreach ( $lines as $line ) {
+				$lw = $face->width( $line, $size );
+				if ( $lw > $w - 2 * $pad ) {
+					$size *= ( $w - 2 * $pad ) / $lw;
+				}
+			}
+			$canvas->strokeColor( Color::gray( 0.45 ) )->lineWidth( 0.75 )->rect( 0.375, 0.375, $w - 0.75, $h - 0.75 )->stroke();
+			$y = $pad + $face->font->ascent() * $size / 1000;
+			foreach ( $lines as $line ) {
+				$canvas->text( $pad, $y, $line, $face, $size, Color::black() );
+				$y += $size * 1.25;
+			}
+		}
+		$res = [];
+		foreach ( $canvas->usedResources() as $name ) {
+			$res[Resources::category( $name )][$name] = $this->resources->ref( $store, $name );
+		}
+		return $store->addStream( $canvas->content(), [
+			'Type' => 'XObject',
+			'Subtype' => 'Form',
+			'BBox' => [0, 0, $w, $h],
+			'Resources' => $res ?: ['ProcSet' => [new PdfName( 'PDF' )]],
+		] );
+	}
+
+	private static function displayTime( \DateTimeInterface $t ) : string {
+		return $t->format( 'Y-m-d H:i:s' ) . ( '+00:00' === $t->format( 'P' ) ? ' UTC' : ' ' . $t->format( 'P' ) );
+	}
+
+	/** Fill in the byte ranges, sign everything around the signature value, and insert it. */
+	private function applySignature( string $pdf, Signer $signer ) : string {
+		$at = strpos( $pdf, '/ByteRange ' . self::BYTE_RANGE_PLACEHOLDER );
+		if ( false === $at ) {
+			throw new PdfException( 'Internal error: the signature placeholder is missing' );
+		}
+		$at += strlen( '/ByteRange ' );
+		$contents = strpos( $pdf, '/Contents <', $at );
+		if ( false === $contents ) {
+			throw new PdfException( 'Internal error: the signature placeholder is missing' );
+		}
+		$start = $contents + strlen( '/Contents ' );
+		$end = (int) strpos( $pdf, '>', $start ) + 1;
+		$ranges = sprintf( '[0 %d %d %d]', $start, $end, strlen( $pdf ) - $end );
+		$pdf = substr_replace( $pdf, str_pad( $ranges, strlen( self::BYTE_RANGE_PLACEHOLDER ) ), $at, strlen( self::BYTE_RANGE_PLACEHOLDER ) );
+
+		$hex = strtoupper( bin2hex( $signer->sign( substr( $pdf, 0, $start ) . substr( $pdf, $end ) ) ) );
+		$room = $end - $start - 2;
+		if ( strlen( $hex ) > $room ) {
+			throw new PdfException( 'The signature is larger than the space reserved for it' );
+		}
+		return substr_replace( $pdf, str_pad( $hex, $room, '0' ), $start + 1, $room );
+	}
+
+	/**
+	 * Embedded files: a name tree for the viewer and the associated-files
+	 * array (AF) that PDF/A-3 asks for.
+	 *
+	 * @return array{PdfReference,list<PdfReference>}
+	 */
+	private function writeAttachments( ObjectStore $store ) : array {
+		$byName = [];
+		$af = [];
+		foreach ( $this->attachments as $k => $a ) {
+			$file = $store->addStream( $a['data'], [
+				'Type' => 'EmbeddedFile',
+				'Subtype' => new PdfName( $a['mime'] ),
+				'Params' => ['Size' => strlen( $a['data'] ), 'ModDate' => PdfString::text( Metadata::pdfDate( $a['modified'] ) ), 'CheckSum' => PdfString::binary( md5( $a['data'], true ) )],
+			] );
+			$spec = $store->add( [
+				'Type' => 'Filespec',
+				'F' => PdfString::text( self::asciiName( $a['name'] ) ),
+				'UF' => PdfString::text( $a['name'] ),
+				'Desc' => '' !== $a['description'] ? PdfString::text( $a['description'] ) : null,
+				'AFRelationship' => $a['relationship'],
+				'EF' => ['F' => $file, 'UF' => $file],
+			] );
+			$af[] = $spec;
+			// name tree keys must be unique and sorted
+			$key = $a['name'];
+			while ( isset( $byName[$key] ) ) {
+				$key = $a['name'] . ' (' . ( $k + 1 ) . ')';
+			}
+			$byName[$key] = $spec;
+		}
+		ksort( $byName, SORT_STRING );
+		$names = [];
+		foreach ( $byName as $key => $spec ) {
+			$names[] = PdfString::text( (string) $key );
+			$names[] = $spec;
+		}
+		return [$store->add( ['Names' => $names] ), $af];
+	}
+
+	/** File names in /F should be plain ASCII; /UF has the full name. */
+	private static function asciiName( string $name ) : string {
+		$ascii = preg_replace( '/[^\x20-\x7E]/', '_', $name ) ?? 'attachment';
+		return '' === trim( $ascii, '_ ' ) ? 'attachment' : $ascii;
 	}
 
 	/** @param array<int,PdfReference> $pageRefs */

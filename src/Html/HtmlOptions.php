@@ -38,6 +38,9 @@ final class HtmlOptions {
 	/** Create PDF bookmarks (outline) from h1-h6 headings. */
 	public bool $headingBookmarks = true;
 
+	/** Turn <input>, <select> and <textarea> into fillable form fields. */
+	public bool $forms = false;
+
 	/** Copy <title>, <meta name="author|description|keywords"> and <html lang> into the PDF metadata. */
 	public bool $importMetadata = true;
 
@@ -85,6 +88,11 @@ final class HtmlOptions {
 
 	public function margins( string $margins ) : self {
 		$this->margins = $margins;
+		return $this;
+	}
+
+	public function forms( bool $on = true ) : self {
+		$this->forms = $on;
 		return $this;
 	}
 

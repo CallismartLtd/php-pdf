@@ -62,6 +62,8 @@ legend { padding: 0 2px; }
 abbr[title] { text-decoration: underline dotted; }
 img, svg, video, canvas, iframe { display: inline-block; }
 input, button, select, textarea { display: inline-block; border: 1px solid #767676; padding: 1px 2px; }
+input[type="checkbox" i], input[type="radio" i] { width: 12px; height: 12px; padding: 0; margin: 0 3px; vertical-align: middle; font-size: 9px; line-height: 12px; text-align: center; }
+input[type="radio" i] { border-radius: 50%; }
 button { padding: 1px 6px; background-color: #efefef; }
 q::before { content: "\201C"; }
 q::after { content: "\201D"; }

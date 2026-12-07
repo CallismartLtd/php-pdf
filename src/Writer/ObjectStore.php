@@ -21,6 +21,8 @@ final class ObjectStore {
 	private ?Encryption $encryption = null;
 	/** @var array<int,true> objects written without encryption */
 	private array $plain = [];
+	/** @var array<int,true> signature values: their /Contents stays unencrypted */
+	private array $signatures = [];
 
 	public function __construct( private readonly bool $compress = true ) {}
 
@@ -61,10 +63,12 @@ final class ObjectStore {
 	 * objects (the Encrypt dictionary itself, unencrypted metadata).
 	 *
 	 * @param list<int> $plain object numbers left as they are
+	 * @param list<int> $signatures signature dictionaries, whose /Contents is not encrypted
 	 */
-	public function encryptWith( Encryption $encryption, array $plain ) : void {
+	public function encryptWith( Encryption $encryption, array $plain, array $signatures = [] ) : void {
 		$this->encryption = $encryption;
 		$this->plain = array_fill_keys( $plain, true );
+		$this->signatures = array_fill_keys( $signatures, true );
 	}
 
 	public function compressionEnabled() : bool {
@@ -133,6 +137,11 @@ final class ObjectStore {
 				$close = strpos( $object, '>', $at );
 				if ( false === $close ) {
 					throw new PdfException( "Malformed hex string in object {$num}" );
+				}
+				if ( isset( $this->signatures[$num] ) && str_ends_with( $out, '/Contents ' ) ) {
+					$out .= substr( $object, $at, $close + 1 - $at );
+					$i = $close + 1;
+					continue;
 				}
 				$hex = preg_replace( '/[^0-9A-Fa-f]/', '', substr( $object, $at + 1, $close - $at - 1 ) ) ?? '';
 				$bytes = (string) hex2bin( strlen( $hex ) % 2 ? $hex . '0' : $hex );
