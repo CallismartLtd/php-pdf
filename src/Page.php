@@ -389,19 +389,9 @@ final class Page {
 		foreach ( preg_split( '/\r\n|\r|\n/', $text ) ?: [] as $paragraph ) {
 			$level = $this->levelOf( $paragraph );
 			$lines = TextWrapper::wrap( $paragraph, $face, $size, $wPt, $this->letterSpacing, fn ( string $t ) : float => $this->measure( $t, $face, $size ) );
-			$count = count( $lines );
+			$last = count( $lines ) - 1;
 			foreach ( $lines as $n => $line ) {
-				$baseline = $top + $i++ * $lh + $offset;
-				if ( 'justify' === $align && $n < $count - 1 && str_contains( $line, ' ' ) ) {
-					$this->justifyLine( $xPt, $baseline, $wPt, $line, $face, $size, $level );
-					continue;
-				}
-				$lineAlign = self::physicalAlign( 'justify' === $align ? 'start' : $align, $level );
-				$lw = $this->measure( $line, $face, $size );
-				$dx = match ( $lineAlign ) {
-					'center' => ( $wPt - $lw ) / 2, 'right' => $wPt - $lw, default => 0
-				};
-				$this->drawRun( $xPt + $dx, $baseline, $line, $face, $size, $level );
+				$this->drawLine( $xPt, $top + $i++ * $lh + $offset, $wPt, $line, $align, $n < $last, $face, $size, $level );
 			}
 		}
 		$this->cursorY = $top + $i * $lh;
@@ -436,13 +426,72 @@ final class Page {
 		}
 	}
 
+	/** Draw one wrapped line of a text block; $more is true for every line but a paragraph's last. */
+	private function drawLine( float $xPt, float $baseline, float $wPt, string $line, string $align, bool $more, FontFace $face, float $size, int $level ) : void {
+		if ( 'justify' === $align && $more && str_contains( $line, ' ' ) ) {
+			$this->justifyLine( $xPt, $baseline, $wPt, $line, $face, $size, $level );
+			return;
+		}
+		$lineAlign = self::physicalAlign( 'justify' === $align ? 'start' : $align, $level );
+		$lw = $this->measure( $line, $face, $size );
+		$dx = match ( $lineAlign ) {
+			'center' => ( $wPt - $lw ) / 2, 'right' => $wPt - $lw, default => 0
+		};
+		$this->drawRun( $xPt + $dx, $baseline, $line, $face, $size, $level );
+	}
+
 	/**
 	 * Flowing paragraph between the page margins starting at the cursor.
+	 *
+	 * Text that does not fit above the bottom margin continues at the top
+	 * of the next page (added when needed, with the same size, margins and
+	 * text settings). Returns the page the paragraph ends on, so chains
+	 * carry on there:
+	 *
+	 *     foreach ( $paragraphs as $p ) { $page = $page->paragraph( $p, 'justify', 3 ); }
 	 */
 	public function paragraph( string $text, string $align = 'start', float $spaceAfter = 0 ) : self {
-		$this->textBox( $this->fromPt( $this->margins[3] ), null, $this->contentWidth(), $text, $align );
-		$this->cursorY += $this->pt( $spaceAfter );
-		return $this;
+		$page = $this;
+		foreach ( preg_split( '/\r\n|\r|\n/', $text ) ?: [] as $paragraph ) {
+			$page = $page->flow( $paragraph, $align );
+		}
+		$page->cursorY += $page->pt( $spaceAfter );
+		return $page;
+	}
+
+	private function flow( string $paragraph, string $align ) : self {
+		$face = $this->face();
+		$size = $this->fontSize;
+		$wPt = $this->size->width - $this->margins[1] - $this->margins[3];
+		$lh = $size * $this->lineHeight;
+		$offset = $this->baselineOffset( $face, $size );
+		$level = $this->levelOf( $paragraph );
+		$lines = TextWrapper::wrap( $paragraph, $face, $size, $wPt, $this->letterSpacing, fn ( string $t ) : float => $this->measure( $t, $face, $size ) );
+		$last = count( $lines ) - 1;
+		$page = $this;
+		foreach ( $lines as $n => $line ) {
+			if ( $page->cursorY + $lh > $page->size->height - $page->margins[2] && $page->cursorY > $page->margins[0] ) {
+				$page = $page->continuation();
+			}
+			$page->drawLine( $page->margins[3], $page->cursorY + $offset, $wPt, $line, $align, $n < $last, $face, $size, $level );
+			$page->cursorY += $lh;
+		}
+		return $page;
+	}
+
+	/** The next page (added if this is the last), with this page's text settings and the cursor at its top. */
+	private function continuation() : self {
+		$next = $this->document->pages()[$this->index + 1] ?? $this->document->addPageWithMargins( $this->size, $this->margins );
+		$next->fontFamily = $this->fontFamily;
+		$next->fontWeight = $this->fontWeight;
+		$next->fontStyle = $this->fontStyle;
+		$next->fontSize = $this->fontSize;
+		$next->textColor = $this->textColor;
+		$next->lineHeight = $this->lineHeight;
+		$next->letterSpacing = $this->letterSpacing;
+		$next->direction = $this->direction;
+		$next->cursorY = $next->margins[0];
+		return $next;
 	}
 
 	// ------------------------------------------------------------------

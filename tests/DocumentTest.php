@@ -146,4 +146,24 @@ final class DocumentTest extends TestCase {
 		$this->assertSame( 3, $sh['Function']['FunctionType'] );
 		$this->assertCount( 2, $sh['Function']['Functions'] );
 	}
+
+	public function testParagraphFlowsOntoNewPages() : void {
+		$doc = Document::create()->setCompression( false );
+		$first = $doc->addPage()->font( 'helvetica', 11 )->textColor( '#336699' )->lineHeight( 1.5 );
+		$text = trim( str_repeat( 'The quick brown fox jumps over the lazy dog. ', 400 ) );
+		$page = $first->paragraph( $text, 'justify', 2 );
+		$this->assertGreaterThan( 2, $doc->pageCount() );
+		$this->assertSame( $doc->lastPage(), $page );
+		$this->assertNotSame( $first, $page );
+		// the text stays inside the margins on every page
+		foreach ( $doc->pages() as $p ) {
+			$this->assertLessThanOrEqual( $p->height() - 20 + 0.001, $p->cursor() );
+		}
+		// settings carry over to the continuation pages
+		$page->paragraph( 'Last words' );
+		$pdf = $doc->output();
+		$this->assertValidPdf( $pdf );
+		$this->assertGreaterThanOrEqual( $doc->pageCount(), substr_count( $pdf, '0.2 0.4 0.6 rg' ) );
+		$this->assertStringContainsString( '(Last words) Tj', $pdf );
+	}
 }
