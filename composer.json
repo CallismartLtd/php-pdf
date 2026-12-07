@@ -5,6 +5,10 @@
     "license": "MIT",
     "keywords": [
         "pdf",
+        "woff2",
+        "svg",
+        "barcode",
+        "qr-code",
         "html",
         "css",
         "html-to-pdf",
@@ -20,6 +24,7 @@
         "ext-libxml": "*"
     },
     "suggest": {
+        "ext-brotli": "Faster WOFF2 font loading (a pure-PHP decoder is used otherwise)",
         "ext-gd": "Needed to embed GIF, WebP, BMP and interlaced PNG images"
     },
     "require-dev": {

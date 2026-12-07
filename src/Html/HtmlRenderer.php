@@ -560,7 +560,7 @@ final class HtmlRenderer {
 					}
 					continue;
 				}
-				if ( preg_match( '/format\(\s*["\']?(woff2?|embedded-opentype|svg)/i', $entry ) ) {
+				if ( preg_match( '/format\(\s*["\']?(embedded-opentype|svg)/i', $entry ) ) {
 					continue;
 				}
 				$data = $this->fetchBinary( $url );
