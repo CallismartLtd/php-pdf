@@ -12,6 +12,7 @@ use Callismart\PhpPdf\Html\Css\ComputedStyle;
 use Callismart\PhpPdf\Html\Css\Transform;
 use Callismart\PhpPdf\Html\Css\CssParser;
 use Callismart\PhpPdf\Html\Css\Value;
+use Callismart\PhpPdf\Barcode\Barcode;
 use Callismart\PhpPdf\Image\Image;
 use Callismart\PhpPdf\Svg\SvgImage;
 use Callismart\PhpPdf\Page;
@@ -638,7 +639,11 @@ final class Painter {
 		}
 	}
 
-	private function drawImage( Image|SvgImage $img, float $x, float $y, float $w, float $h, ?Box $inline = null ) : void {
+	private function drawImage( Image|SvgImage|Barcode $img, float $x, float $y, float $w, float $h, ?Box $inline = null ) : void {
+		if ( $img instanceof Barcode ) {
+			$img->render( $this->c, $x, $y, $w, $h, $this->doc->fonts() );
+			return;
+		}
 		if ( $img instanceof SvgImage ) {
 			$this->c->save();
 			$img->render( $this->c, $x, $y, $w, $h, $this->doc->fonts(), null !== $inline ? $this->svgInherit( $inline->style ) : [] );
