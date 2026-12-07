@@ -154,6 +154,16 @@ final class Canvas {
 		return $this;
 	}
 
+	/**
+	 * Concatenate a matrix given in this canvas's top-left coordinates
+	 * (y down), as CSS and SVG express them: x' = a·x + c·y + e,
+	 * y' = b·x + d·y + f.
+	 */
+	public function transformTopLeft( float $a, float $b, float $c, float $d, float $e, float $f ) : self {
+		$h = $this->pageHeight;
+		return $this->transform( $a, -$b, -$c, $d, $c * $h + $e, $h - $d * $h - $f );
+	}
+
 	/** Rotate counter-clockwise by $degrees around the point (x, y). */
 	public function rotate( float $degrees, float $x, float $y ) : self {
 		$r = deg2rad( $degrees );

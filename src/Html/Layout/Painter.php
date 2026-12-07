@@ -9,6 +9,7 @@ use Callismart\PhpPdf\Document;
 use Callismart\PhpPdf\Graphics\Canvas;
 use Callismart\PhpPdf\Graphics\Gradient;
 use Callismart\PhpPdf\Html\Css\ComputedStyle;
+use Callismart\PhpPdf\Html\Css\Transform;
 use Callismart\PhpPdf\Html\Css\CssParser;
 use Callismart\PhpPdf\Html\Css\Value;
 use Callismart\PhpPdf\Image\Image;
@@ -105,6 +106,10 @@ final class Painter {
 		}
 		$hidden = 'hidden' === strtolower( $s->get( 'visibility' ) );
 		$this->c->save();
+		$matrix = Transform::matrix( $s, $box->x, $box->y, $box->w, $box->h );
+		if ( null !== $matrix ) {
+			$this->c->transformTopLeft( ...$matrix );
+		}
 		if ( $opacity < 1 ) {
 			$this->c->multiplyOpacity( $opacity );
 		}
