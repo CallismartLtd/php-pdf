@@ -24,6 +24,7 @@ final class FontManager {
 	/** @var array<string,FontFace> */
 	private array $cache = [];
 	private string $defaultFamily = 'helvetica';
+	private bool $embeddedOnly = false;
 
 	public function __construct() {
 		$core = [
@@ -118,6 +119,17 @@ final class FontManager {
 		return $this->fallbacks;
 	}
 
+	/**
+	 * Leave the built-in (non-embedded) fonts out of font selection, as
+	 * PDF/A asks: families and generic names that map to them (serif,
+	 * monospace …) then resolve to the default font instead.
+	 */
+	public function embeddedOnly( bool $only = true ) : self {
+		$this->embeddedOnly = $only;
+		$this->cache = [];
+		return $this;
+	}
+
 	public function setDefaultFamily( string $family ) : self {
 		$this->defaultFamily = self::normalize( $family );
 		return $this;
@@ -185,13 +197,20 @@ final class FontManager {
 
 	private function familyName( string $name ) : ?string {
 		$n = self::normalize( $name );
-		if ( isset( $this->families[$n] ) ) {
-			return $n;
+		$family = isset( $this->families[$n] ) ? $n : ( isset( $this->aliases[$n] ) && isset( $this->families[$this->aliases[$n]] ) ? $this->aliases[$n] : null );
+		if ( null !== $family && $this->embeddedOnly && ! $this->hasEmbeddable( $family ) ) {
+			return null;
 		}
-		if ( isset( $this->aliases[$n] ) && isset( $this->families[$this->aliases[$n]] ) ) {
-			return $this->aliases[$n];
+		return $family;
+	}
+
+	private function hasEmbeddable( string $family ) : bool {
+		foreach ( $this->families[$family] as $face ) {
+			if ( ! is_string( $face ) || ! str_starts_with( $face, 'core:' ) ) {
+				return true;
+			}
 		}
-		return null;
+		return false;
 	}
 
 	private function match( string $family, int $weight, bool $italic ) : FontFace {

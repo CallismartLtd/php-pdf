@@ -4,6 +4,7 @@ declare( strict_types=1 );
 
 namespace Callismart\PhpPdf;
 
+use Callismart\PhpPdf\Conformance\PdfA;
 use Callismart\PhpPdf\Exception\PdfException;
 use Callismart\PhpPdf\Font\FontInterface;
 use Callismart\PhpPdf\Font\FontManager;
@@ -52,6 +53,9 @@ final class Document {
 	private array $imageCache = [];
 	private bool $compress = true;
 	private ?Encryption $encryption = null;
+	private ?PdfA $pdfa = null;
+	/** @var list<array{name:string,data:string,mime:string,description:string,relationship:string,modified:\DateTimeInterface}> */
+	private array $attachments = [];
 	private ?string $pageLayout = null;
 	private ?string $pageMode = null;
 	/** @var array<string,mixed> */
@@ -144,6 +148,71 @@ final class Document {
 		}
 		$this->encryption = $enc;
 		return $this;
+	}
+
+	/**
+	 * Produce a PDF/A archival file: "2b", "2u", "3b" or "3u".
+	 *
+	 * B guarantees the appearance, U also guarantees searchable Unicode
+	 * text. Part 3 allows any attached file (see attach()). Every font must
+	 * be embedded, so register a TrueType/OpenType font and make it the
+	 * default; the built-in fonts are refused. Call it before adding
+	 * content, so text is set in embeddable fonts. Rendering throws a
+	 * PdfException that lists anything not allowed.
+	 */
+	public function pdfA( string $level = '2b' ) : self {
+		$this->pdfa = PdfA::parse( $level );
+		// generic families (serif, monospace …) now resolve to the default font
+		$this->fonts->embeddedOnly();
+		return $this;
+	}
+
+	/** The PDF/A level, e.g. "PDF/A-2b", or null. */
+	public function conformance() : ?string {
+		return $this->pdfa?->name();
+	}
+
+	/**
+	 * Attach a file to the document (shown in the viewer's attachments
+	 * panel). With PDF/A-3, this is how e-invoices carry their XML.
+	 *
+	 * @param string $relationship how the file relates to the document:
+	 *                             Source, Data, Alternative, Supplement or Unspecified
+	 */
+	public function attach( string $path, ?string $name = null, ?string $mime = null, string $description = '', string $relationship = 'Unspecified' ) : self {
+		if ( ! is_file( $path ) || ! is_readable( $path ) ) {
+			throw new PdfException( "Attachment '{$path}' not found" );
+		}
+		$modified = ( new \DateTimeImmutable() )->setTimestamp( (int) filemtime( $path ) );
+		return $this->attachData( (string) file_get_contents( $path ), $name ?? basename( $path ), $mime, $description, $relationship, $modified );
+	}
+
+	/** Attach file contents given as a string. See attach(). */
+	public function attachData( string $data, string $name, ?string $mime = null, string $description = '', string $relationship = 'Unspecified', ?\DateTimeInterface $modified = null ) : self {
+		$rel = ucfirst( strtolower( $relationship ) );
+		if ( ! in_array( $rel, PdfA::RELATIONSHIPS, true ) ) {
+			throw new PdfException( "Unknown attachment relationship '{$relationship}': use " . implode( ', ', PdfA::RELATIONSHIPS ) );
+		}
+		$this->attachments[] = [
+			'name' => '' === $name ? 'attachment' : $name,
+			'data' => $data,
+			'mime' => $mime ?? self::mimeType( $name ),
+			'description' => $description,
+			'relationship' => $rel,
+			'modified' => $modified ?? new \DateTimeImmutable(),
+		];
+		return $this;
+	}
+
+	private static function mimeType( string $name ) : string {
+		return match ( strtolower( pathinfo( $name, PATHINFO_EXTENSION ) ) ) {
+			'xml' => 'text/xml', 'pdf' => 'application/pdf', 'txt' => 'text/plain', 'csv' => 'text/csv',
+			'json' => 'application/json', 'html', 'htm' => 'text/html', 'png' => 'image/png',
+			'jpg', 'jpeg' => 'image/jpeg', 'zip' => 'application/zip',
+			'xlsx' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+			'docx' => 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+			default => 'application/octet-stream',
+		};
 	}
 
 	public function setCompression( bool $compress ) : self {
@@ -488,11 +557,12 @@ final class Document {
 
 			$streams = [];
 			$used = [];
-			foreach ( [$under, $page->mainCanvas(), $over] as $k => $canvas ) {
+			foreach ( [$under, $page->mainCanvas(), $over] as $canvas ) {
 				if ( $canvas->isEmpty() ) {
 					continue;
 				}
-				$content = 1 === $k ? "q\n" . $canvas->content() . "Q\n" : "q\n" . $canvas->content() . "Q\n";
+				$content = "q\n" . $canvas->content() . "Q\n";
+				$this->pdfa?->checkContent( $content, 'page ' . ( $i + 1 ) );
 				$streams[] = $store->addStream( $content );
 				foreach ( $canvas->usedResources() as $name ) {
 					$used[$name] = true;
@@ -507,7 +577,8 @@ final class Document {
 			foreach ( $page->annotations() as $a ) {
 				[$x, $y, $w, $h] = $a['rect'];
 				$rect = [$x, $size->height - $y - $h, $x + $w, $size->height - $y];
-				$annot = ['Type' => 'Annot', 'Subtype' => 'Link', 'Rect' => array_map( 'floatval', $rect ), 'Border' => [0, 0, 0]];
+				// F 4: printable, as PDF/A asks
+				$annot = ['Type' => 'Annot', 'Subtype' => 'Link', 'Rect' => array_map( 'floatval', $rect ), 'Border' => [0, 0, 0], 'F' => 4];
 				if ( isset( $a['uri'] ) ) {
 					$annot['A'] = ['S' => 'URI', 'URI' => PdfString::text( $a['uri'] )];
 				} elseif ( isset( $a['name'] ) ) {
@@ -536,10 +607,20 @@ final class Document {
 		}
 
 		$store->add( ['Type' => 'Pages', 'Kids' => array_values( $pageRefs ), 'Count' => $total], $pagesRef );
+		if ( null !== $this->pdfa ) {
+			$used = $this->resources->used( $store );
+			$this->pdfa->checkFonts( $used['fonts'] );
+			$this->pdfa->checkImages( $used['images'] );
+			$this->pdfa->checkAttachments( $this->attachments );
+			if ( null !== $this->encryption ) {
+				$this->pdfa->fail( 'PDF/A files cannot be encrypted; remove encrypt()' );
+			}
+			$this->pdfa->assertValid();
+		}
 		$this->resources->writeAll( $store );
 
 		$catalog = ['Type' => 'Catalog', 'Pages' => $pagesRef];
-		$xmp = $this->metadata->xmp();
+		$xmp = $this->metadata->xmp( null !== $this->pdfa ? [$this->pdfa->part, $this->pdfa->level] : null );
 		$catalog['Metadata'] = $metadataRef = $store->addStream( $xmp, ['Type' => 'Metadata', 'Subtype' => 'XML'], compress: false );
 		if ( null !== $this->metadata->language() ) {
 			$catalog['Lang'] = PdfString::text( $this->metadata->language() );
@@ -554,6 +635,12 @@ final class Document {
 		} elseif ( $this->pageMode ) {
 			$catalog['PageMode'] = $this->pageMode;
 		}
+		if ( null !== $this->pdfa ) {
+			$catalog['OutputIntents'] = $this->pdfa->outputIntents( $store );
+		}
+		if ( $this->attachments ) {
+			[$catalog['Names']['EmbeddedFiles'], $catalog['AF']] = $this->writeAttachments( $store );
+		}
 		if ( $this->destinations ) {
 			$names = [];
 			$dests = $this->destinations;
@@ -564,7 +651,7 @@ final class Document {
 					$names[] = $this->dest( $pageRefs, $pi, $top );
 				}
 			}
-			$catalog['Names'] = ['Dests' => $store->add( ['Names' => $names] )];
+			$catalog['Names']['Dests'] = $store->add( ['Names' => $names] );
 		}
 		if ( 6 === $this->encryption?->revision() ) {
 			// AES-256 is PDF 2.0; in a 1.7 file it is Adobe extension level 8
@@ -586,6 +673,52 @@ final class Document {
 			$trailer['Encrypt'] = $encryptRef;
 		}
 		return $store->output( $catalogRef, $info, $trailer );
+	}
+
+	/**
+	 * Embedded files: a name tree for the viewer and the associated-files
+	 * array (AF) that PDF/A-3 asks for.
+	 *
+	 * @return array{PdfReference,list<PdfReference>}
+	 */
+	private function writeAttachments( ObjectStore $store ) : array {
+		$byName = [];
+		$af = [];
+		foreach ( $this->attachments as $k => $a ) {
+			$file = $store->addStream( $a['data'], [
+				'Type' => 'EmbeddedFile',
+				'Subtype' => new PdfName( $a['mime'] ),
+				'Params' => ['Size' => strlen( $a['data'] ), 'ModDate' => PdfString::text( Metadata::pdfDate( $a['modified'] ) ), 'CheckSum' => PdfString::binary( md5( $a['data'], true ) )],
+			] );
+			$spec = $store->add( [
+				'Type' => 'Filespec',
+				'F' => PdfString::text( self::asciiName( $a['name'] ) ),
+				'UF' => PdfString::text( $a['name'] ),
+				'Desc' => '' !== $a['description'] ? PdfString::text( $a['description'] ) : null,
+				'AFRelationship' => $a['relationship'],
+				'EF' => ['F' => $file, 'UF' => $file],
+			] );
+			$af[] = $spec;
+			// name tree keys must be unique and sorted
+			$key = $a['name'];
+			while ( isset( $byName[$key] ) ) {
+				$key = $a['name'] . ' (' . ( $k + 1 ) . ')';
+			}
+			$byName[$key] = $spec;
+		}
+		ksort( $byName, SORT_STRING );
+		$names = [];
+		foreach ( $byName as $key => $spec ) {
+			$names[] = PdfString::text( (string) $key );
+			$names[] = $spec;
+		}
+		return [$store->add( ['Names' => $names] ), $af];
+	}
+
+	/** File names in /F should be plain ASCII; /UF has the full name. */
+	private static function asciiName( string $name ) : string {
+		$ascii = preg_replace( '/[^\x20-\x7E]/', '_', $name ) ?? 'attachment';
+		return '' === trim( $ascii, '_ ' ) ? 'attachment' : $ascii;
 	}
 
 	/** @param array<int,PdfReference> $pageRefs */

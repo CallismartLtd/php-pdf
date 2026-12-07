@@ -54,6 +54,8 @@ final class TrueTypeFont implements FontInterface {
 	private array $advances = [];
 	/** @var array<int,string> glyph id => the text it stands for (glyphs used in the document) */
 	private array $used = [];
+	/** @var array<string,true> characters drawn with the .notdef glyph */
+	private array $missing = [];
 	/** @var array<string,GlyphBuffer> shaped runs by direction and text */
 	private array $shaped = [];
 	/** @var array<int,array<int,int>> left gid => [right gid => kerning (font units)] */
@@ -554,16 +556,27 @@ final class TrueTypeFont implements FontInterface {
 		$seen = [];
 		foreach ( $order as $k ) {
 			$gid = $b->glyphs[$k];
+			$c = $b->clusters[$k];
 			if ( 0 === $gid ) {
+				$this->missing[$text[$c] ?? ''] = true;
 				continue;
 			}
-			$c = $b->clusters[$k];
 			$t = isset( $seen[$c] ) ? '' : $text[$c];
 			$seen[$c] = true;
 			if ( '' === ( $this->used[$gid] ?? '' ) ) {
 				$this->used[$gid] = $t;
 			}
 		}
+	}
+
+	/**
+	 * Characters drawn so far that the font has no glyph for (they show
+	 * as the .notdef glyph, usually a box).
+	 *
+	 * @return list<string>
+	 */
+	public function missingCharacters() : array {
+		return array_values( array_filter( array_map( 'strval', array_keys( $this->missing ) ), static fn ( string $c ) : bool => '' !== $c ) );
 	}
 
 	public function hasKerning() : bool {
@@ -579,6 +592,8 @@ final class TrueTypeFont implements FontInterface {
 			$gid = $this->cmap[$cp] ?? 0;
 			if ( 0 !== $gid ) {
 				$this->used[$gid] ??= $ch;
+			} else {
+				$this->missing[$ch] = true;
 			}
 			if ( null !== $prev && isset( $this->kerning[$prev][$gid] ) ) {
 				$parts[] = '<' . $hex . '>';

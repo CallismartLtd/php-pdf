@@ -33,6 +33,8 @@ final class Metadata {
 	private string $documentId;
 	/** @var array<string,string> */
 	private array $custom = [];
+	/** When the document was produced: dates left unset use it, so Info and XMP agree. */
+	private ?\DateTimeImmutable $now = null;
 
 	public function __construct() {
 		$this->documentId = self::uuid();
@@ -187,7 +189,7 @@ final class Metadata {
 
 	/** @return array<string,mixed> */
 	public function infoDictionary() : array {
-		$now = new \DateTimeImmutable();
+		$now = $this->now();
 		$info = [
 			'Title' => null !== $this->title ? PdfString::text( $this->title ) : null,
 			'Author' => $this->authors ? PdfString::text( implode( '; ', $this->authors ) ) : null,
@@ -213,11 +215,22 @@ final class Metadata {
 		return 'D:' . $d->format( 'YmdHis' ) . $tz;
 	}
 
-	/** XMP metadata packet. */
-	public function xmp() : string {
-		$now = new \DateTimeImmutable();
-		$created = ( $this->created ?? $now )->format( 'c' );
-		$modified = ( $this->modified ?? $this->created ?? $now )->format( 'c' );
+	/** Creation and modification dates, the same for every output. */
+	private function now() : \DateTimeImmutable {
+		// whole seconds: PDF dates have no fractions, and XMP must match them
+		return $this->now ??= new \DateTimeImmutable( '@' . time() );
+	}
+
+	/**
+	 * XMP metadata packet.
+	 *
+	 * @param array{int,string}|null $pdfa PDF/A part and conformance level ([2, 'B']):
+	 *                                     adds the identification and the schemas PDF/A asks for
+	 */
+	public function xmp( ?array $pdfa = null ) : string {
+		$now = $this->now();
+		$created = self::xmpDate( $this->created ?? $now );
+		$modified = self::xmpDate( $this->modified ?? $this->created ?? $now );
 		$e = fn ( string $s ) : string => htmlspecialchars( $s, ENT_XML1 | ENT_QUOTES, 'UTF-8' );
 		$lang = null !== $this->language ? $e( $this->language ) : 'x-default';
 
@@ -226,7 +239,9 @@ final class Metadata {
 			$dc .= "<dc:title><rdf:Alt><rdf:li xml:lang=\"x-default\">{$e( $this->title )}</rdf:li></rdf:Alt></dc:title>\n";
 		}
 		if ( $this->authors ) {
-			$dc .= '<dc:creator><rdf:Seq>' . implode( '', array_map( fn ( $a ) => "<rdf:li>{$e( $a )}</rdf:li>", $this->authors ) ) . "</rdf:Seq></dc:creator>\n";
+			// PDF/A: dc:creator has one entry, equal to the Info Author
+			$authors = null !== $pdfa ? [implode( '; ', $this->authors )] : $this->authors;
+			$dc .= '<dc:creator><rdf:Seq>' . implode( '', array_map( fn ( $a ) => "<rdf:li>{$e( $a )}</rdf:li>", $authors ) ) . "</rdf:Seq></dc:creator>\n";
 		}
 		if ( null !== $this->subject ) {
 			$dc .= "<dc:description><rdf:Alt><rdf:li xml:lang=\"x-default\">{$e( $this->subject )}</rdf:li></rdf:Alt></dc:description>\n";
@@ -257,6 +272,11 @@ final class Metadata {
 		$keywords = $this->keywords ? "<pdf:Keywords>{$e( implode( ', ', $this->keywords ) )}</pdf:Keywords>\n" : '';
 		$trapped = null !== $this->trapped ? "<pdf:Trapped>{$e( $this->trapped )}</pdf:Trapped>\n" : '';
 		$instance = self::uuid();
+		$pdfaId = '';
+		if ( null !== $pdfa ) {
+			$pdfaId = "<pdfaid:part>{$pdfa[0]}</pdfaid:part>\n<pdfaid:conformance>{$pdfa[1]}</pdfaid:conformance>\n";
+			$pdfaId .= $this->extensionSchema( $e );
+		}
 
 		return <<<XMP
 <?xpacket begin="\u{FEFF}" id="W5M0MpCehiHzreSzNTczkc9d"?>
@@ -268,8 +288,12 @@ final class Metadata {
  xmlns:pdf="http://ns.adobe.com/pdf/1.3/"
  xmlns:xmpMM="http://ns.adobe.com/xap/1.0/mm/"
  xmlns:xmpRights="http://ns.adobe.com/xap/1.0/rights/"
- xmlns:pdfx="http://ns.adobe.com/pdfx/1.3/">
-{$dc}<xmp:CreateDate>{$created}</xmp:CreateDate>
+ xmlns:pdfx="http://ns.adobe.com/pdfx/1.3/"
+ xmlns:pdfaid="http://www.aiim.org/pdfa/ns/id/"
+ xmlns:pdfaExtension="http://www.aiim.org/pdfa/ns/extension/"
+ xmlns:pdfaSchema="http://www.aiim.org/pdfa/ns/schema#"
+ xmlns:pdfaProperty="http://www.aiim.org/pdfa/ns/property#">
+{$pdfaId}{$dc}<xmp:CreateDate>{$created}</xmp:CreateDate>
 <xmp:ModifyDate>{$modified}</xmp:ModifyDate>
 <xmp:MetadataDate>{$modified}</xmp:MetadataDate>
 {$creatorTool}<pdf:Producer>{$e( $this->producer )}</pdf:Producer>
@@ -280,6 +304,35 @@ final class Metadata {
 </x:xmpmeta>
 <?xpacket end="w"?>
 XMP;
+	}
+
+	/**
+	 * PDF/A only accepts XMP properties from the standard schemas, unless
+	 * the file describes the others: the custom properties live in the pdfx
+	 * namespace.
+	 */
+	private function extensionSchema( \Closure $e ) : string {
+		if ( ! $this->custom ) {
+			return '';
+		}
+		$props = '';
+		foreach ( array_keys( $this->custom ) as $k ) {
+			$props .= "<rdf:li rdf:parseType=\"Resource\"><pdfaProperty:name>{$e( (string) $k )}</pdfaProperty:name>"
+				. '<pdfaProperty:valueType>Text</pdfaProperty:valueType><pdfaProperty:category>external</pdfaProperty:category>'
+				. "<pdfaProperty:description>Custom property {$e( (string) $k )}</pdfaProperty:description></rdf:li>\n";
+		}
+		return "<pdfaExtension:schemas><rdf:Bag><rdf:li rdf:parseType=\"Resource\">\n"
+			. "<pdfaSchema:schema>Custom document properties</pdfaSchema:schema>\n"
+			. "<pdfaSchema:namespaceURI>http://ns.adobe.com/pdfx/1.3/</pdfaSchema:namespaceURI>\n"
+			. "<pdfaSchema:prefix>pdfx</pdfaSchema:prefix>\n"
+			. "<pdfaSchema:property><rdf:Seq>\n{$props}</rdf:Seq></pdfaSchema:property>\n"
+			. "</rdf:li></rdf:Bag></pdfaExtension:schemas>\n";
+	}
+
+	/** An XMP date with the same precision as the PDF date. */
+	private static function xmpDate( \DateTimeInterface $d ) : string {
+		$offset = $d->format( 'P' );
+		return $d->format( 'Y-m-d\TH:i:s' ) . ( '+00:00' === $offset ? 'Z' : $offset );
 	}
 
 	private static function uuid() : string {
