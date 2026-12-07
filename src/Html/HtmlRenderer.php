@@ -202,6 +202,8 @@ final class HtmlRenderer {
 		// Force UTF-8 decoding in libxml's HTML parser.
 		$html = preg_replace( '/^\xEF\xBB\xBF/', '', $html ) ?? $html;
 		$html = $this->extractInlineSvgs( $html );
+		// <barcode … /> is not a void element to the HTML parser: close it.
+		$html = preg_replace( '#<barcode\b((?:[^>"\']|"[^"]*"|\'[^\']*\')*?)\s*/>#i', '<barcode$1></barcode>', $html ) ?? $html;
 		$dom->loadHTML( '<?xml encoding="UTF-8">' . $html, LIBXML_NONET | LIBXML_COMPACT | LIBXML_PARSEHUGE );
 		foreach ( iterator_to_array( $dom->childNodes ) as $node ) {
 			if ( $node instanceof \DOMProcessingInstruction ) {

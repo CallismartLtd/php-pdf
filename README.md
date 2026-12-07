@@ -10,6 +10,8 @@ beyond common PHP extensions. It has two ways in:
   `@font-face`.
 - **SVG as vectors**, on a page, in `<img>`, as a CSS background or inline
   `<svg>`, so logos and charts stay sharp at any zoom.
+- **Barcodes and QR codes** built in (QR, Code 128, Code 39, EAN-13, EAN-8,
+  UPC-A), from PHP or with a `<barcode>` tag in HTML.
 
 Both write the same PDF, so you can mix them: draw a letterhead with the
 fluent API and flow an HTML body underneath it.
@@ -37,15 +39,16 @@ Document::create( 'A4' )
 4. [HTML and CSS](#html-and-css)
 5. [Fonts](#fonts)
 6. [Images](#images)
-7. [Watermarks](#watermarks)
-8. [Headers, footers and page numbers](#headers-footers-and-page-numbers)
-9. [Metadata](#metadata)
-10. [Bookmarks and links](#bookmarks-and-links)
-11. [Output](#output)
-12. [Security](#security)
-13. [CSS support reference](#css-support-reference)
-14. [Limitations](#limitations)
-15. [Development](#development)
+7. [Barcodes and QR codes](#barcodes-and-qr-codes)
+8. [Watermarks](#watermarks)
+9. [Headers, footers and page numbers](#headers-footers-and-page-numbers)
+10. [Metadata](#metadata)
+11. [Bookmarks and links](#bookmarks-and-links)
+12. [Output](#output)
+13. [Security](#security)
+14. [CSS support reference](#css-support-reference)
+15. [Limitations](#limitations)
+16. [Development](#development)
 
 ---
 
@@ -476,6 +479,62 @@ the XML parser.
 
 ---
 
+## Barcodes and QR codes
+
+Codes are drawn as vector rectangles, so they scan at any size and print
+crisply at any resolution. No extension or library is needed.
+
+| Type | Factory | Data |
+|---|---|---|
+| QR Code | `Barcode::qr( $data, 'M' )` | any text (UTF-8), up to 2,953 bytes; error correction L, M, Q or H |
+| Code 128 | `Barcode::code128( $data )` | any ASCII; switches code sets A/B/C automatically for the shortest code |
+| Code 39 | `Barcode::code39( $data, checksum: true )` | 0-9, A-Z, `- . $ / + %` and space |
+| EAN-13 | `Barcode::ean13( '400638133393' )` | 12 digits (check digit added) or 13 (verified) |
+| EAN-8 | `Barcode::ean8( '9638507' )` | 7 or 8 digits |
+| UPC-A | `Barcode::upca( '03600029145' )` | 11 or 12 digits |
+
+```php
+use Callismart\PhpPdf\Barcode\Barcode;
+
+$page->qrCode( 'https://example.com/invoice/42', 10, 10, 30 );      // 30 units square
+$page->barcode( Barcode::ean13( '400638133393' ), 50, 10, 40 );    // height from proportions
+$page->barcode( Barcode::code128( 'ZX81-2026' ), 10, 50, 70, 18 );  // explicit box
+
+Barcode::qr( 'Hello', 'H' )
+	->color( '#1e3a8a' )        // bars or modules (default black)
+	->background( '#ffffff' )   // fill behind the code, quiet zone included (default none)
+	->quietZone( false );       // drop the blank margin scanners need (default on)
+
+Barcode::code128( 'ABC' )->showText( false );  // hide the human-readable line
+Barcode::qr( 'x' )->toSvg();                   // standalone SVG markup
+```
+
+The size you give includes the quiet zone. A QR code stays square and is
+centred in a box that isn't. Invalid data, such as a wrong EAN check digit
+or text too long for a QR code, throws a `PdfException`.
+
+In HTML, use a `<barcode>` element. CSS sets its size and its colour:
+
+```html
+<barcode type="qr" value="https://example.com/track/ZX81" ec="Q" style="width: 25mm; height: 25mm"></barcode>
+<barcode type="code128" style="width: 60mm; height: 15mm">ZX81-2026-000417</barcode>
+<barcode type="ean13" value="400638133393" text="no" style="color: #1d4ed8"></barcode>
+```
+
+| Attribute | Meaning |
+|---|---|
+| `type` | `qr` (default), `code128`, `code39`, `ean13`, `ean8`, `upca` |
+| `value` | the data; without it, the element's text is used |
+| `ec` | QR error correction: `L`, `M` (default), `Q` or `H` |
+| `text` | `no` hides the human-readable line under linear codes |
+| `quiet-zone` | `no` drops the blank margin |
+| `checksum` | `yes` adds the optional Code 39 check character |
+
+The element is an inline replaced element like `<img>`, so `display`,
+`vertical-align`, margins, borders and flex/grid placement all apply.
+
+---
+
 ## Watermarks
 
 ```php
@@ -698,7 +757,8 @@ follow the cascade specification.
 All HTML5 block and inline elements have browser-like default styles,
 including `<table>` with `<thead>`/`<tbody>`/`<tfoot>`/`<caption>`/`<colgroup>`,
 lists, `<pre>`, `<code>`, `<blockquote>`, `<hr>`, `<sub>`/`<sup>`, `<mark>`,
-`<small>`, `<figure>`, `<details>` and `<img>`. Form controls (`input`,
+`<small>`, `<figure>`, `<details>`, `<img>`, inline `<svg>` and
+`<barcode>`. Form controls (`input`,
 `checkbox`, `radio`, `select`, `textarea`, `button`) render as static boxes
 showing their values.
 
@@ -763,6 +823,7 @@ src/
 ├── Image/                        JPEG/PNG decoding, alpha masks, GD conversion
 ├── Graphics/                     Canvas (content stream builder), gradients, resources
 ├── Svg/                          SVG parser and renderer (paths, styles, gradients, clipping)
+├── Barcode/                      QR encoder (Reed-Solomon, masking), Code 128/39, EAN/UPC
 └── Html/
     ├── HtmlRenderer.php          Entry point: parse, cascade, layout, paint, paginate
     ├── HtmlOptions.php

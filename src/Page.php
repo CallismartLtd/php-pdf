@@ -4,6 +4,7 @@ declare( strict_types=1 );
 
 namespace Callismart\PhpPdf;
 
+use Callismart\PhpPdf\Barcode\Barcode;
 use Callismart\PhpPdf\Font\FontFace;
 use Callismart\PhpPdf\Graphics\Canvas;
 use Callismart\PhpPdf\Graphics\Gradient;
@@ -481,6 +482,40 @@ final class Page {
 			$this->canvas->image( $img, $xPt, $yPt, $w, $h );
 		}
 		return $this;
+	}
+
+	/**
+	 * Draw a barcode or QR code. With only a width, the height follows the
+	 * code's natural proportions (square for QR codes).
+	 *
+	 *     $page->barcode( Barcode::code128( 'ABC-123' ), 10, 10, 60, 15 );
+	 */
+	public function barcode( Barcode $code, float $x, float $y, ?float $width = null, ?float $height = null ) : self {
+		$ratio = $code->height / max( 1e-6, $code->width );
+		if ( null === $width && null === $height ) {
+			$w = $code->width * 0.75;
+			$h = $code->height * 0.75;
+		} elseif ( null === $height ) {
+			$w = $this->pt( (float) $width );
+			$h = $w * $ratio;
+		} elseif ( null === $width ) {
+			$h = $this->pt( $height );
+			$w = $h / $ratio;
+		} else {
+			$w = $this->pt( $width );
+			$h = $this->pt( $height );
+		}
+		$code->render( $this->canvas, $this->pt( $x ), $this->pt( $y ), $w, $h, $this->document->fonts() );
+		return $this;
+	}
+
+	/**
+	 * Draw a QR code $size units square, quiet zone included.
+	 *
+	 * @param string $errorCorrection L, M, Q or H
+	 */
+	public function qrCode( string $data, float $x, float $y, float $size, string $errorCorrection = 'M' ) : self {
+		return $this->barcode( Barcode::qr( $data, $errorCorrection ), $x, $y, $size, $size );
 	}
 
 	// ------------------------------------------------------------------

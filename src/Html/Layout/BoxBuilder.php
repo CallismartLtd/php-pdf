@@ -4,6 +4,8 @@ declare( strict_types=1 );
 
 namespace Callismart\PhpPdf\Html\Layout;
 
+use Callismart\PhpPdf\Barcode\Barcode;
+use Callismart\PhpPdf\Barcode\LinearBarcode;
 use Callismart\PhpPdf\Font\FontFace;
 use Callismart\PhpPdf\Font\FontManager;
 use Callismart\PhpPdf\Html\Css\ComputedStyle;
@@ -89,6 +91,9 @@ final class BoxBuilder {
 		$tag = strtolower( $el->nodeName );
 		if ( 'img' === $tag || 'image' === $tag ) {
 			return $this->buildImage( $el, $style );
+		}
+		if ( 'barcode' === $tag ) {
+			return $this->buildBarcode( $el, $style );
 		}
 		if ( 'svg' === $tag && $el->hasAttribute( 'data-phppdf-svg' ) ) {
 			return $this->buildImage( $el, $style, self::INLINE_SVG . $el->getAttribute( 'data-phppdf-svg' ) );
@@ -281,7 +286,7 @@ final class BoxBuilder {
 				$acc->blocks[] = $child;
 				continue;
 			}
-			if ( 'inline' === $display && ! in_array( $tag, ['img', 'input', 'select', 'textarea', 'button'], true ) ) {
+			if ( 'inline' === $display && ! in_array( $tag, ['img', 'svg', 'barcode', 'input', 'select', 'textarea', 'button'], true ) ) {
 				$span = $this->span( $node, $cs );
 				if ( $span->startWidth() > 0 ) {
 					$open = new InlineAtom( InlineAtom::OPEN, $cs );
@@ -682,6 +687,35 @@ final class BoxBuilder {
 		$box = new Box( Box::IMAGE, $style, $el );
 		$this->applyCommon( $box, $el, $style );
 		$box->image = $img;
+		$box->inline = ! in_array( $style->display(), self::BLOCK_DISPLAYS, true );
+		return $box;
+	}
+
+	/**
+	 * <barcode type="qr" value="…"> (or the value as text content). The
+	 * bars take the CSS colour; width and height come from CSS.
+	 * Invalid data throws: a silently missing barcode is worse.
+	 */
+	private function buildBarcode( \DOMElement $el, ComputedStyle $style ) : Box {
+		$value = $el->hasAttribute( 'value' ) ? $el->getAttribute( 'value' ) : trim( $el->textContent );
+		$flag = static fn ( string $name, bool $default ) : bool => $el->hasAttribute( $name )
+			? ! in_array( strtolower( trim( $el->getAttribute( $name ) ) ), ['false', 'no', 'off', '0', 'none', 'hide'], true )
+			: $default;
+		$code = Barcode::create( $el->getAttribute( 'type' ) ?: 'qr', $value, [
+			'errorCorrection' => $el->getAttribute( 'ec' ) ?: ( $el->getAttribute( 'error-correction' ) ?: 'M' ),
+			'checksum' => $flag( 'checksum', false ),
+		] );
+		$code->quietZone( $flag( 'quiet-zone', true ) );
+		if ( $code instanceof LinearBarcode ) {
+			$code->showText( $flag( 'text', true ) );
+		}
+		$color = $style->color();
+		if ( null !== $color ) {
+			$code->color( $color );
+		}
+		$box = new Box( Box::IMAGE, $style, $el );
+		$this->applyCommon( $box, $el, $style );
+		$box->image = $code;
 		$box->inline = ! in_array( $style->display(), self::BLOCK_DISPLAYS, true );
 		return $box;
 	}
