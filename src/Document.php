@@ -15,6 +15,8 @@ use Callismart\PhpPdf\Html\HtmlRenderer;
 use Callismart\PhpPdf\Image\Image;
 use Callismart\PhpPdf\Svg\SvgImage;
 use Callismart\PhpPdf\Security\Encryption;
+use Callismart\PhpPdf\Security\Signer;
+use Callismart\PhpPdf\Writer\PdfRaw;
 use Callismart\PhpPdf\Writer\ObjectStore;
 use Callismart\PhpPdf\Writer\PdfName;
 use Callismart\PhpPdf\Writer\PdfReference;
@@ -54,6 +56,11 @@ final class Document {
 	private bool $compress = true;
 	private ?Encryption $encryption = null;
 	private ?PdfA $pdfa = null;
+	private ?Signer $signer = null;
+	/** @var array{page:int,rect:array{float,float,float,float}}|null where a visible signature goes (points) */
+	private ?array $signatureSpot = null;
+	/** Written in place of the byte ranges until the file is signed (same length as the real value). */
+	private const BYTE_RANGE_PLACEHOLDER = '[0 9999999999 9999999999 9999999999]';
 	/** @var array<string,Form\Field> form fields by name */
 	private array $fields = [];
 	/** @var list<array{name:string,data:string,mime:string,description:string,relationship:string,modified:\DateTimeInterface}> */
@@ -215,6 +222,29 @@ final class Document {
 			'docx' => 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
 			default => 'application/octet-stream',
 		};
+	}
+
+	/**
+	 * Digitally sign the document when it is output.
+	 *
+	 * Without a page the signature is invisible (it still shows in the
+	 * viewer's signature panel). With one, a box at (x, y) of size w × h
+	 * in document units shows who signed, when, and why.
+	 */
+	public function sign( Signer $signer, ?int $page = null, float $x = 0, float $y = 0, float $w = 0, float $h = 0 ) : self {
+		if ( ! extension_loaded( 'openssl' ) ) {
+			throw new PdfException( 'Digital signatures need the openssl extension' );
+		}
+		$this->signer = $signer;
+		$this->signatureSpot = null;
+		if ( null !== $page ) {
+			if ( $w <= 0 || $h <= 0 ) {
+				throw new PdfException( 'A visible signature needs a positive width and height' );
+			}
+			$pt = $this->unit->toPoints( ... );
+			$this->signatureSpot = ['page' => $page - 1, 'rect' => [$pt( $x ), $pt( $y ), $pt( $w ), $pt( $h )]];
+		}
+		return $this;
 	}
 
 	/** @internal register a form field (see Page::textField() and friends) */
@@ -563,6 +593,12 @@ final class Document {
 		}
 		$total = count( $this->pages );
 		$forms = new Form\FormWriter( $store, $this->resources, $this->fonts );
+		$sigPage = null;
+		$sigWidget = null;
+		if ( null !== $this->signer ) {
+			$sigPage = max( 0, min( $this->signatureSpot['page'] ?? 0, $total - 1 ) );
+			$sigWidget = $store->reserve();
+		}
 		$widgets = [];
 		foreach ( $this->fields as $field ) {
 			foreach ( $field->widgets as $k => $w ) {
@@ -627,6 +663,9 @@ final class Document {
 			foreach ( $widgets[$i] ?? [] as [$field, $k] ) {
 				$annots[] = $forms->widget( $field, $k, $pageRefs[$i], $size->height );
 			}
+			if ( $i === $sigPage && null !== $sigWidget ) {
+				$annots[] = $sigWidget;
+			}
 
 			$store->add( [
 				'Type' => 'Page',
@@ -639,6 +678,10 @@ final class Document {
 		}
 
 		$store->add( ['Type' => 'Pages', 'Kids' => array_values( $pageRefs ), 'Count' => $total], $pagesRef );
+		$sigRef = null;
+		if ( null !== $this->signer && null !== $sigWidget && null !== $sigPage ) {
+			$sigRef = $this->writeSignatureField( $store, $forms, $sigWidget, $pageRefs[$sigPage], $this->pages[$sigPage]->size()->height );
+		}
 		if ( null !== $this->pdfa ) {
 			$used = $this->resources->used( $store );
 			$this->pdfa->checkFonts( $used['fonts'] );
@@ -671,6 +714,9 @@ final class Document {
 			$catalog['OutputIntents'] = $this->pdfa->outputIntents( $store );
 		}
 		$catalog['AcroForm'] = $forms->acroForm();
+		if ( null !== $sigRef && null !== $this->signer?->certification() ) {
+			$catalog['Perms'] = ['DocMDP' => $sigRef];
+		}
 		if ( $this->attachments ) {
 			[$catalog['Names']['EmbeddedFiles'], $catalog['AF']] = $this->writeAttachments( $store );
 		}
@@ -702,10 +748,128 @@ final class Document {
 			if ( ! $this->encryption->metadataEncrypted() ) {
 				$plain[] = $metadataRef->id;
 			}
-			$store->encryptWith( $this->encryption, $plain );
+			// the signature value is never encrypted
+			$store->encryptWith( $this->encryption, $plain, null !== $sigRef ? [$sigRef->id] : [] );
 			$trailer['Encrypt'] = $encryptRef;
 		}
-		return $store->output( $catalogRef, $info, $trailer );
+		$pdf = $store->output( $catalogRef, $info, $trailer );
+		return null !== $sigRef && null !== $this->signer ? $this->applySignature( $pdf, $this->signer ) : $pdf;
+	}
+
+	/**
+	 * Write the signature value (with room for the signature), and the
+	 * signature field and its widget.
+	 */
+	private function writeSignatureField( ObjectStore $store, Form\FormWriter $forms, PdfReference $widget, PdfReference $page, float $pageHeight ) : PdfReference {
+		$signer = $this->signer;
+		$details = $signer->details();
+		$value = [
+			'Type' => 'Sig',
+			'Filter' => 'Adobe.PPKLite',
+			'SubFilter' => $signer->subFilter(),
+			'ByteRange' => new PdfRaw( self::BYTE_RANGE_PLACEHOLDER ),
+			'Contents' => new PdfRaw( '<' . str_repeat( '0', 2 * $signer->estimatedSize() ) . '>' ),
+			'M' => PdfString::text( Metadata::pdfDate( $signer->time() ) ),
+			'Name' => PdfString::text( (string) $details['name'] ),
+			'Reason' => null !== $details['reason'] ? PdfString::text( $details['reason'] ) : null,
+			'Location' => null !== $details['location'] ? PdfString::text( $details['location'] ) : null,
+			'ContactInfo' => null !== $details['contactInfo'] ? PdfString::text( $details['contactInfo'] ) : null,
+		];
+		if ( null !== $signer->certification() ) {
+			$value['Reference'] = [[
+				'Type' => 'SigRef',
+				'TransformMethod' => 'DocMDP',
+				'TransformParams' => ['Type' => 'TransformParams', 'P' => $signer->certification(), 'V' => new PdfName( '1.2' )],
+			]];
+		}
+		$sigRef = $store->add( $value );
+
+		$name = 'Signature1';
+		for ( $n = 2; isset( $this->fields[$name] ); $n++ ) {
+			$name = "Signature{$n}";
+		}
+		[$x, $y, $w, $h] = $this->signatureSpot['rect'] ?? [0.0, 0.0, 0.0, 0.0];
+		$store->add( [
+			'FT' => 'Sig',
+			'T' => PdfString::text( $name ),
+			'V' => $sigRef,
+			'Type' => 'Annot',
+			'Subtype' => 'Widget',
+			'Rect' => null === $this->signatureSpot ? [0, 0, 0, 0] : [$x, $pageHeight - $y - $h, $x + $w, $pageHeight - $y],
+			'F' => 4 | 128, // printable, locked
+			'P' => $page,
+			'AP' => ['N' => $this->signatureAppearance( $store, $signer, $w, $h )],
+		], $widget );
+		$forms->addField( $name, $widget );
+		$forms->markSigned();
+		return $sigRef;
+	}
+
+	/** The visible signature: who signed, when and why. */
+	private function signatureAppearance( ObjectStore $store, Signer $signer, float $w, float $h ) : PdfReference {
+		$canvas = new Canvas( $this->resources, $h );
+		if ( $w > 0 && $h > 0 ) {
+			$details = $signer->details();
+			$lines = ['Digitally signed by ' . $details['name'], 'Date: ' . self::displayTime( $signer->time() )];
+			foreach ( ['reason' => 'Reason', 'location' => 'Location'] as $k => $label ) {
+				if ( null !== $details[$k] ) {
+					$lines[] = "{$label}: {$details[$k]}";
+				}
+			}
+			$face = $this->fonts->resolve( $this->fonts->defaultFamily() );
+			$pad = min( 4.0, $h / 8 );
+			$size = min( 10.0, ( $h - 2 * $pad ) / ( count( $lines ) * 1.25 ) );
+			foreach ( $lines as $line ) {
+				$lw = $face->width( $line, $size );
+				if ( $lw > $w - 2 * $pad ) {
+					$size *= ( $w - 2 * $pad ) / $lw;
+				}
+			}
+			$canvas->strokeColor( Color::gray( 0.45 ) )->lineWidth( 0.75 )->rect( 0.375, 0.375, $w - 0.75, $h - 0.75 )->stroke();
+			$y = $pad + $face->font->ascent() * $size / 1000;
+			foreach ( $lines as $line ) {
+				$canvas->text( $pad, $y, $line, $face, $size, Color::black() );
+				$y += $size * 1.25;
+			}
+		}
+		$res = [];
+		foreach ( $canvas->usedResources() as $name ) {
+			$res[Resources::category( $name )][$name] = $this->resources->ref( $store, $name );
+		}
+		return $store->addStream( $canvas->content(), [
+			'Type' => 'XObject',
+			'Subtype' => 'Form',
+			'BBox' => [0, 0, $w, $h],
+			'Resources' => $res ?: ['ProcSet' => [new PdfName( 'PDF' )]],
+		] );
+	}
+
+	private static function displayTime( \DateTimeInterface $t ) : string {
+		return $t->format( 'Y-m-d H:i:s' ) . ( '+00:00' === $t->format( 'P' ) ? ' UTC' : ' ' . $t->format( 'P' ) );
+	}
+
+	/** Fill in the byte ranges, sign everything around the signature value, and insert it. */
+	private function applySignature( string $pdf, Signer $signer ) : string {
+		$at = strpos( $pdf, '/ByteRange ' . self::BYTE_RANGE_PLACEHOLDER );
+		if ( false === $at ) {
+			throw new PdfException( 'Internal error: the signature placeholder is missing' );
+		}
+		$at += strlen( '/ByteRange ' );
+		$contents = strpos( $pdf, '/Contents <', $at );
+		if ( false === $contents ) {
+			throw new PdfException( 'Internal error: the signature placeholder is missing' );
+		}
+		$start = $contents + strlen( '/Contents ' );
+		$end = (int) strpos( $pdf, '>', $start ) + 1;
+		$ranges = sprintf( '[0 %d %d %d]', $start, $end, strlen( $pdf ) - $end );
+		$pdf = substr_replace( $pdf, str_pad( $ranges, strlen( self::BYTE_RANGE_PLACEHOLDER ) ), $at, strlen( self::BYTE_RANGE_PLACEHOLDER ) );
+
+		$hex = strtoupper( bin2hex( $signer->sign( substr( $pdf, 0, $start ) . substr( $pdf, $end ) ) ) );
+		$room = $end - $start - 2;
+		if ( strlen( $hex ) > $room ) {
+			throw new PdfException( 'The signature is larger than the space reserved for it' );
+		}
+		return substr_replace( $pdf, str_pad( $hex, $room, '0' ), $start + 1, $room );
 	}
 
 	/**
