@@ -77,4 +77,39 @@ final class PagedMediaTest extends TestCase {
 		$doc->html( '<style>h1 { break-before: right }</style><h1>A</h1>' );
 		$this->assertSame( 3, $doc->pageCount() );
 	}
+
+	public function testCustomCounters() : void {
+		$html = '<style>
+			body { counter-reset: chapter }
+			h1 { counter-increment: chapter; counter-reset: section }
+			h1::before { content: "Chapter " counter(chapter, upper-roman) ": " }
+			h2 { counter-increment: section }
+			h2::before { content: counter(chapter) "." counter(section) " " }
+			ol { counter-reset: item; list-style: none }
+			li { counter-increment: item }
+			li::before { content: counters(item, ".") ". " }
+			.jump { counter-set: chapter 9 }
+			.hidden { display: none; counter-increment: chapter 100 }
+		</style>
+		<h1>Intro</h1><h2>Scope</h2><h2>Terms</h2><h1>Design</h1><h2>Parts</h2>
+		<ol><li>A<ol><li>A1</li><li>A2</li></ol></li><li>B</li></ol>
+		<div class="hidden"></div><div class="jump"></div><h1>Later</h1>';
+		$text = $this->pdftotext( Document::fromHtml( $html )->output() );
+		if ( null === $text ) {
+			$this->markTestSkipped( 'pdftotext not available' );
+		}
+		$lines = array_values( array_filter( array_map( static fn ( string $l ) : string => trim( $l, " \t\r\f" ), explode( "\n", $text ) ) ) );
+		$this->assertSame(
+			['Chapter I: Intro', '1.1 Scope', '1.2 Terms', 'Chapter II: Design', '2.1 Parts', '1. A', '1.1. A1', '1.2. A2', '2. B', 'Chapter X: Later'],
+			$lines,
+		);
+	}
+
+	public function testCounterParsing() : void {
+		$this->assertSame( ['a' => 1, 'b' => 5], \Callismart\PhpPdf\Html\Layout\Counters::parse( 'a b 5', 1 ) );
+		$this->assertSame( [], \Callismart\PhpPdf\Html\Layout\Counters::parse( 'none', 1 ) );
+		$this->assertSame( 'xiv', \Callismart\PhpPdf\Html\Layout\Counters::format( 14, 'lower-roman' ) );
+		$this->assertSame( 'aa', \Callismart\PhpPdf\Html\Layout\Counters::format( 27, 'lower-alpha' ) );
+		$this->assertSame( '07', \Callismart\PhpPdf\Html\Layout\Counters::format( 7, 'decimal-leading-zero' ) );
+	}
 }
