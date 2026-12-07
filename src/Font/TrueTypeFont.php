@@ -11,7 +11,7 @@ use Callismart\PhpPdf\Writer\PdfReference;
 use Callismart\PhpPdf\Writer\PdfString;
 
 /**
- * An OpenType/TrueType font (.ttf, .otf, .ttc) embedded as a Unicode
+ * An OpenType/TrueType font (.ttf, .otf, .ttc, .woff, .woff2) embedded as a Unicode
  * (Identity-H) composite font.
  *
  * TrueType-outline fonts are subset to the glyphs actually used, keeping
@@ -58,6 +58,9 @@ final class TrueTypeFont implements FontInterface {
 	private string $key;
 
 	private function __construct( string $data, int $index, private readonly string $source ) {
+		if ( Woff::isWoff( $data ) ) {
+			$data = Woff::toSfnt( $data );
+		}
 		$this->r = new BinaryReader( $data );
 		$this->key = 'ttf:' . ( ++self::$counter ) . ':' . md5( $source . '#' . $index );
 		$this->parseDirectory( $index );
@@ -102,9 +105,6 @@ final class TrueTypeFont implements FontInterface {
 			$r->skip( 4 * $index );
 			$r->seek( $r->u32() );
 			$tag = $r->read( 4 );
-		}
-		if ( 'wOFF' === $tag || 'wOF2' === $tag ) {
-			throw new PdfException( 'WOFF/WOFF2 fonts are not supported; convert them to TTF/OTF first' );
 		}
 		if ( "\x00\x01\x00\x00" !== $tag && 'true' !== $tag && 'OTTO' !== $tag ) {
 			throw new PdfException( 'Not a TrueType/OpenType font' );

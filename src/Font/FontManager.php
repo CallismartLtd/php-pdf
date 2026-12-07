@@ -73,7 +73,7 @@ final class FontManager {
 	}
 
 	/**
-	 * Register every .ttf/.otf file in a directory. The family, weight and
+	 * Register every .ttf/.otf/.woff/.woff2 file in a directory. The family, weight and
 	 * style are read from the font's own name table.
 	 */
 	public function registerDirectory( string $dir, bool $recursive = true ) : self {
@@ -82,7 +82,7 @@ final class FontManager {
 			: new \IteratorIterator( new \FilesystemIterator( $dir ) );
 		foreach ( $it as $file ) {
 			/** @var \SplFileInfo $file */
-			if ( ! preg_match( '/\.(ttf|otf)$/i', $file->getFilename() ) ) {
+			if ( ! preg_match( '/\.(ttf|otf|woff2?)$/i', $file->getFilename() ) ) {
 				continue;
 			}
 			try {

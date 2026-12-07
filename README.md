@@ -355,6 +355,7 @@ $doc->registerFontFamily( 'Lora', [
 	'bolditalic' => 'fonts/Lora-BoldItalic.ttf',
 ] );
 
+$doc->registerFont( 'Inter', 'fonts/Inter-Medium.woff2', 500 );  // web fonts work too
 $doc->registerFontDirectory( 'fonts/' );   // reads family/weight/style from each file
 $doc->setDefaultFont( 'Inter' );           // used when nothing else is specified
 $doc->fonts()->alias( 'Brand', 'Inter' );  // extra names for a family
@@ -368,8 +369,16 @@ In HTML you can use `@font-face`:
 body { font-family: Brand, sans-serif }
 ```
 
-Sources the engine can't read (WOFF/WOFF2) are skipped, and the next `src`
-entry is tried.
+Sources the engine can't read (EOT and SVG fonts) are skipped, and the next
+`src` entry is tried.
+
+**WOFF and WOFF2** web fonts work everywhere a `.ttf` does: in
+`registerFont()`, `registerFontDirectory()` and `@font-face`. So you can
+point the PDF at the same font files your website serves. They are unpacked
+in memory, with a pure-PHP Brotli decoder for WOFF2 (or the `brotli`
+extension when it is installed, which is faster), then subset like any other
+TrueType font. Unpacking a WOFF2 takes about 0.1–0.3 s for a typical
+100–700 KB font, once per document.
 
 **How fonts are embedded:**
 - `.ttf` fonts and TrueType-outline `.otf` fonts are **subset**, so only the
@@ -378,6 +387,8 @@ entry is tried.
   for every font.
 - CFF-outline `.otf` fonts are embedded whole.
 - `.ttc` collections are supported.
+- `.woff` and `.woff2` files are unpacked to TrueType/OpenType first
+  (WOFF2 font collections are not supported).
 - Fonts whose licence forbids embedding (`fsType` restricted) are rejected
   with a `PdfException`, so you never ship a licence violation by accident.
 
@@ -774,7 +785,6 @@ These are the honest gaps, so you can decide before you build on it:
   applied.
 - **SVG** covers static drawings, not `mask`, `pattern`, `marker`, `filter`
   or `textPath` (see [SVG](#svg)).
-- **No WOFF/WOFF2 fonts.** Use the TTF/OTF originals.
 - **Not yet supported in CSS:** multi-column layout (`column-count`), 3D
   transforms, named pages (`page: chapter`), page-based counters in margin
   boxes such as `string-set` or `counter(chapter)`, `:nth-child(… of S)`,
@@ -819,7 +829,8 @@ src/
 ├── Metadata.php, Watermark.php   Info/XMP metadata, watermarks
 ├── Color.php, PageSize.php, Unit.php
 ├── Writer/                       PDF objects, serialiser, xref, compression
-├── Font/                         Core-14 metrics, TrueType parser, subsetter, font matching
+├── Font/                         Core-14 metrics, TrueType parser, subsetter, WOFF/WOFF2, font matching
+├── Compression/                  Pure-PHP Brotli decoder (for WOFF2)
 ├── Image/                        JPEG/PNG decoding, alpha masks, GD conversion
 ├── Graphics/                     Canvas (content stream builder), gradients, resources
 ├── Svg/                          SVG parser and renderer (paths, styles, gradients, clipping)

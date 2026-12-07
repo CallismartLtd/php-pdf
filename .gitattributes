@@ -1,0 +1,14 @@
+# Keep the Composer package small: tests, fixtures and tooling stay in the repository only.
+/tests export-ignore
+/examples export-ignore
+/.github export-ignore
+/.gitattributes export-ignore
+/.gitignore export-ignore
+/.php-cs-fixer.dist.php export-ignore
+/phpunit.xml.dist export-ignore
+
+*.bin binary
+*.woff binary
+*.woff2 binary
+*.br binary
+*.ttf binary
