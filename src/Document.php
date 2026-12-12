@@ -409,7 +409,7 @@ final class Document {
 
 	/** Load (and cache) an image from a path, data URI or raw bytes. */
 	public function loadImage( string $source ) : Image|SvgImage {
-		$key = strlen( $source ) < 4096 ? $source : md5( $source );
+		$key = strlen( $source ) < 4096 ? $source : hash( 'xxh128', $source );
 		if ( isset( $this->imageCache[$key] ) ) {
 			return $this->imageCache[$key];
 		}

@@ -175,6 +175,9 @@ final class FontManager {
 	 * @return list<FontFace>
 	 */
 	public function fallbackFaces( int|string $weight, string $style, string|array $families = [] ) : array {
+		if ( [] === $this->fallbacks && ( [] === $families || '' === $families ) ) {
+			return [];
+		}
 		$list = is_array( $families ) ? $families : self::parseFamilyList( $families );
 		$seen = [];
 		$out = [];

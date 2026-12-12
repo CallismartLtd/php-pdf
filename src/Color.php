@@ -171,6 +171,11 @@ final class Color {
 	];
 
 	/** @param list<float> $components values in the 0..1 range */
+	/** @var array<string,?self> */
+	private static array $parsed = [];
+	/** @var array{0?:string,1?:string} fill and stroke operators, once made */
+	private array $operators = [];
+
 	private function __construct(
 		public readonly string $space,
 		public readonly array $components,
@@ -218,6 +223,17 @@ final class Color {
 
 	/** Parse a CSS colour string. Returns null if not a colour. */
 	public static function parse( string $css ) : ?self {
+		// colours are immutable, and stylesheets repeat the same few
+		if ( array_key_exists( $css, self::$parsed ) ) {
+			return self::$parsed[$css];
+		}
+		if ( count( self::$parsed ) >= 1000 ) {
+			self::$parsed = [];
+		}
+		return self::$parsed[$css] = self::parseUncached( $css );
+	}
+
+	private static function parseUncached( string $css ) : ?self {
 		$s = strtolower( trim( $css ) );
 		if ( '' === $s ) {
 			return null;
@@ -376,6 +392,10 @@ final class Color {
 
 	/** PDF operator to set this colour for filling (or stroking). */
 	public function operator( bool $stroke = false ) : string {
+		return $this->operators[(int) $stroke] ??= $this->makeOperator( $stroke );
+	}
+
+	private function makeOperator( bool $stroke ) : string {
 		$nums = implode( ' ', array_map( fn ( $v ) => Writer\Serializer::number( $v ), $this->components ) );
 		$op = match ( $this->space ) {
 			self::GRAY => 'g',

@@ -83,22 +83,19 @@ final class ObjectStore {
 	public function output( PdfReference $root, ?PdfReference $info, array $trailerExtra = [], string $version = '1.7' ) : string {
 		$count = $this->next;
 		$out = "%PDF-{$version}\n%\xE2\xE3\xCF\xD3\n";
-		$offsets = [];
+		$xref = "xref\n0 {$count}\n0000000000 65535 f \n";
 		for ( $i = 1; $i < $count; $i++ ) {
 			if ( ! isset( $this->objects[$i] ) ) {
 				throw new PdfException( "Object {$i} was reserved but never written" );
 			}
-			$offsets[$i] = strlen( $out );
-			$body = null !== $this->encryption && ! isset( $this->plain[$i] ) ? $this->encryptObject( $this->objects[$i], $i ) : $this->objects[$i];
-			$out .= $i . " 0 obj\n" . $body . "\nendobj\n";
+			$xref .= str_pad( (string) strlen( $out ), 10, '0', STR_PAD_LEFT ) . " 00000 n \n";
+			$out .= $i . " 0 obj\n";
+			$out .= null !== $this->encryption && ! isset( $this->plain[$i] ) ? $this->encryptObject( $this->objects[$i], $i ) : $this->objects[$i];
+			$out .= "\nendobj\n";
 		}
-		$xref = strlen( $out );
-		$out .= "xref\n0 {$count}\n0000000000 65535 f \n";
-		for ( $i = 1; $i < $count; $i++ ) {
-			$out .= sprintf( "%010d 00000 n \n", $offsets[$i] );
-		}
+		$offset = strlen( $out );
 		$trailer = ['Size' => $count, 'Root' => $root, 'Info' => $info] + $trailerExtra;
-		$out .= "trailer\n" . Serializer::dict( $trailer ) . "\nstartxref\n{$xref}\n%%EOF\n";
+		$out .= $xref . "trailer\n" . Serializer::dict( $trailer ) . "\nstartxref\n{$offset}\n%%EOF\n";
 		return $out;
 	}
 

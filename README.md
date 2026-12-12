@@ -160,7 +160,16 @@ $page->cursor(); $page->setCursor( 100 );  // where paragraph() writes next
 ```
 
 `textBox()` accepts `null` as `y` to start at the cursor. Both `textBox()`
-and `paragraph()` advance the cursor past what they wrote.
+and `paragraph()` advance the cursor past what they wrote. `paragraph()`
+also breaks pages: text that does not fit above the bottom margin goes on
+to the next page (added when needed, with the same text settings), and it
+returns the page it ended on:
+
+```php
+foreach ( $paragraphs as $text ) {
+	$page = $page->paragraph( $text, 'justify', spaceAfter: 3 );
+}
+```
 
 ### Shapes and colour
 

@@ -92,18 +92,27 @@ final class CoreFont implements FontInterface {
 
 	public function stringWidth( string $text, float $size ) : float {
 		$w = 0;
-		foreach ( mb_str_split( $text, 1, 'UTF-8' ) as $ch ) {
-			$w += $this->widths[$this->code( mb_ord( $ch, 'UTF-8' ) ?: 0x3F )] ?? 0;
+		foreach ( count_chars( self::bytes( $text ), 1 ) as $byte => $n ) {
+			$w += ( $this->widths[$byte] ?? 0 ) * $n;
 		}
 		return $w * $size / 1000;
 	}
 
 	public function encode( string $text ) : string {
+		return '(' . PdfString::escape( self::bytes( $text ) ) . ')';
+	}
+
+	/** The Windows-1252 bytes of a UTF-8 string, with '?' for what it lacks. */
+	private static function bytes( string $text ) : string {
+		// printable ASCII is the same in both
+		if ( 1 !== preg_match( '/[^\x20-\x7E]/', $text ) ) {
+			return $text;
+		}
 		$bytes = '';
 		foreach ( mb_str_split( $text, 1, 'UTF-8' ) as $ch ) {
-			$bytes .= chr( $this->code( mb_ord( $ch, 'UTF-8' ) ?: 0x3F ) );
+			$bytes .= chr( self::$unicodeToAnsi[mb_ord( $ch, 'UTF-8' ) ?: 0x3F] ?? 0x3F );
 		}
-		return '(' . PdfString::escape( $bytes ) . ')';
+		return $bytes;
 	}
 
 	public function ascent() : float {

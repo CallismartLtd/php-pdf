@@ -146,4 +146,74 @@ final class DocumentTest extends TestCase {
 		$this->assertSame( 3, $sh['Function']['FunctionType'] );
 		$this->assertCount( 2, $sh['Function']['Functions'] );
 	}
+
+	public function testParagraphFlowsOntoNewPages() : void {
+		$doc = Document::create()->setCompression( false );
+		$first = $doc->addPage()->font( 'helvetica', 11 )->textColor( '#336699' )->lineHeight( 1.5 );
+		$text = trim( str_repeat( 'The quick brown fox jumps over the lazy dog. ', 400 ) );
+		$page = $first->paragraph( $text, 'justify', 2 );
+		$this->assertGreaterThan( 2, $doc->pageCount() );
+		$this->assertSame( $doc->lastPage(), $page );
+		$this->assertNotSame( $first, $page );
+		// the text stays inside the margins on every page
+		foreach ( $doc->pages() as $p ) {
+			$this->assertLessThanOrEqual( $p->height() - 20 + 0.001, $p->cursor() );
+		}
+		// settings carry over to the continuation pages
+		$page->paragraph( 'Last words' );
+		$pdf = $doc->output();
+		$this->assertValidPdf( $pdf );
+		$this->assertGreaterThanOrEqual( $doc->pageCount(), substr_count( $pdf, '0.2 0.4 0.6 rg' ) );
+		$this->assertStringContainsString( '(Last words) Tj', $pdf );
+	}
+
+	public function testConsecutiveTextSharesOneTextObject() : void {
+		$doc = Document::create()->setCompression( false );
+		$doc->addPage()->font( 'helvetica', 10 )->text( 20, 20, 'One' )->text( 40, 20, 'Two' )
+			->textColor( '#ff0000' )->text( 60, 20, 'Three' )
+			->rect( 20, 30, 10, 10 )->text( 20, 50, 'Four' );
+		$pdf = $doc->output();
+		$this->assertValidPdf( $pdf );
+		// one text object for the first three, the font set once, the colour when it changes
+		$this->assertMatchesRegularExpression( '/BT\n\/F1 10 Tf\n0 0 0 rg\n[^\n]+ Tm\n\(One\) Tj\n[^\n]+ Tm\n\(Two\) Tj\n1 0 0 rg\n[^\n]+ Tm\n\(Three\) Tj\nET\n/', $pdf );
+		// drawing in between closes it
+		$this->assertMatchesRegularExpression( '/ re\n[^B]*BT\n\/F1 10 Tf\n1 0 0 rg\n[^\n]+ Tm\n\(Four\) Tj\nET\n/', $pdf );
+	}
+
+	public function testJustifiedLinesAreSingleTextOperations() : void {
+		$text = trim( str_repeat( 'Words spread to both margins of the column. ', 6 ) );
+		$doc = Document::create()->setCompression( false )
+			->registerFont( 'DejaVu', __DIR__ . '/fixtures/fonts/DejaVuSans-subset.ttf' );
+		$doc->addPage()->font( 'helvetica', 10 )->textBox( 20, 20, 100, $text, 'justify' )
+			->font( 'DejaVu', 10 )->textBox( 20, 60, 100, $text, 'justify' );
+		$pdf = $doc->output();
+		$this->assertValidPdf( $pdf );
+		// standard font: word spacing on the whole line
+		$this->assertMatchesRegularExpression( '/q\nBT\n\/F1 10 Tf\n0 0 0 rg\n[^\n]+ Tm\n[\d.]+ Tw\n\(Words spread to both margins of the [^)]*\) Tj\nET\nQ/', $pdf );
+		// embedded font (two-byte codes, which Tw ignores): offsets after the spaces
+		$this->assertMatchesRegularExpression( '/\[<[0-9A-F]+> -[\d.]+ <[0-9A-F]+> -[\d.]+ /', $pdf );
+		// the last line of the paragraph is not stretched
+		$this->assertMatchesRegularExpression( '/ Tm\n\([^)]*column\.\) Tj\nET/', $pdf );
+		$text = $this->pdftotext( $pdf );
+		if ( null !== $text ) {
+			$this->assertStringContainsString( 'Words spread to both margins', $text );
+		}
+	}
+
+	public function testWrappingMatchesWholeLineMeasurement() : void {
+		$face = Document::create()->fonts()->resolve( 'helvetica' );
+		$text = trim( str_repeat( 'Lorem ipsum dolor sit amet, consectetur adipiscing elit. ', 20 ) );
+		foreach ( [80.0, 150.0, 233.3] as $width ) {
+			$lines = \Callismart\PhpPdf\Graphics\TextWrapper::wrap( $text, $face, 10, $width );
+			$this->assertSame( $text, implode( ' ', $lines ) );
+			foreach ( $lines as $i => $line ) {
+				$this->assertLessThanOrEqual( $width, $face->width( $line, 10 ) );
+				if ( isset( $lines[$i + 1] ) ) {
+					// greedy: the next word would not have fitted
+					$next = explode( ' ', $lines[$i + 1] )[0];
+					$this->assertGreaterThan( $width, $face->width( $line . ' ' . $next, 10 ) );
+				}
+			}
+		}
+	}
 }
