@@ -13,7 +13,24 @@ and none of the libraries it compares becomes a dependency.
 | [dompdf/dompdf](https://github.com/dompdf/dompdf) | 3.1 | HTML/CSS |
 | [mpdf/mpdf](https://github.com/mpdf/mpdf) | 8.3 | HTML/CSS |
 
-The latest results are in [RESULTS.md](RESULTS.md).
+The latest results are in [RESULTS.md](RESULTS.md). Summary, as warm time per document:
+
+| Scenario | php-pdf | Fastest other | Others |
+|---|---:|---|---|
+| HTML invoice, 500 rows | **252 ms** | mPDF 534 ms (2.1×) | TCPDF 539 ms, Dompdf 1,274 ms (5.1×) |
+| HTML, embedded Unicode font | **113 ms** | TCPDF 238 ms (2.1×) | Dompdf 251 ms, mPDF 587 ms (5.2×) |
+| Text report, drawing API | 24.5 ms | **FPDF 11.3 ms (0.46×)** | TCPDF 209 ms (8.5×) |
+| Images, drawing API | 8.8 ms | **FPDF 5.9 ms (0.66×)** | TCPDF 11.3 ms (1.3×) |
+| Hello world | 0.2 ms | FPDF 0.2 ms | TCPDF 0.8 ms, mPDF 1.6 ms, Dompdf 3.5 ms |
+
+php-pdf is the fastest HTML-to-PDF engine here: about twice as fast as the
+next one and five times as fast as the slowest. It also uses the least
+memory on the HTML invoice.
+
+With the drawing API it beats TCPDF but not FPDF. FPDF does less work per
+call: no Unicode, no font fallback, no bidirectional text. php-pdf's
+files are larger in the HTML scenarios: it positions each word on its own,
+where the others write a line at a time.
 
 ## Running it
 
