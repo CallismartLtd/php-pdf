@@ -1,0 +1,4 @@
+/vendor/
+/var/
+# pin the versions compared (the root .gitignore ignores lock files)
+!composer.lock
