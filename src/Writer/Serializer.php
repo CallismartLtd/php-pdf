@@ -53,6 +53,9 @@ final class Serializer {
 		if ( ! is_finite( $n ) ) {
 			return '0';
 		}
+		if ( $n === floor( $n ) && abs( $n ) < 1e15 ) {
+			return (string) (int) $n;
+		}
 		$s = number_format( $n, 4, '.', '' );
 		$s = rtrim( rtrim( $s, '0' ), '.' );
 		return ( '-0' === $s || '' === $s ) ? '0' : $s;

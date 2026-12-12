@@ -19,6 +19,11 @@ use Callismart\PhpPdf\Writer\Serializer;
  */
 final class Canvas {
 	private string $ops = '';
+	/** Whether the last thing drawn was plain text whose text object is still open. */
+	private bool $textOpen = false;
+	/** Font and fill colour operators set in the open text object. */
+	private string $textFont = '';
+	private string $textFill = '';
 	/** @var array<string,true> resource names used by this canvas */
 	private array $used = [];
 	/** @var list<array{float,float,float}> stack of [fillAlpha, strokeAlpha, groupAlpha] */
@@ -41,12 +46,22 @@ final class Canvas {
 		return $this->pageHeight - $y;
 	}
 
+	/** Append operators, first closing a text object left open by text(). */
+	private function emit( string $operators ) : void {
+		if ( $this->textOpen ) {
+			$this->ops .= "ET\n";
+			$this->textOpen = false;
+		}
+		$this->ops .= $operators;
+	}
+
 	public function raw( string $operators ) : self {
-		$this->ops .= rtrim( $operators ) . "\n";
+		$this->emit( rtrim( $operators ) . "\n" );
 		return $this;
 	}
 
 	public function content() : string {
+		$this->emit( '' );
 		return $this->ops;
 	}
 
@@ -74,13 +89,13 @@ final class Canvas {
 
 	public function save() : self {
 		$this->alphaStack[] = [$this->fillAlpha, $this->strokeAlpha, $this->groupAlpha];
-		$this->ops .= "q\n";
+		$this->emit( "q\n" );
 		return $this;
 	}
 
 	public function restore() : self {
 		[$this->fillAlpha, $this->strokeAlpha, $this->groupAlpha] = array_pop( $this->alphaStack ) ?? [1.0, 1.0, 1.0];
-		$this->ops .= "Q\n";
+		$this->emit( "Q\n" );
 		return $this;
 	}
 
@@ -108,56 +123,56 @@ final class Canvas {
 		$this->fillAlpha = $fill;
 		$this->strokeAlpha = $stroke;
 		$name = $this->use( $this->resources->state( $fill, $stroke, $blendMode ) );
-		$this->ops .= "/{$name} gs\n";
+		$this->emit( "/{$name} gs\n" );
 	}
 
 	public function fillColor( Color $c ) : self {
-		$this->ops .= $c->operator( false ) . "\n";
+		$this->emit( $c->operator( false ) . "\n" );
 		$this->setAlpha( $this->groupAlpha * $c->alpha, $this->strokeAlpha );
 		return $this;
 	}
 
 	public function strokeColor( Color $c ) : self {
-		$this->ops .= $c->operator( true ) . "\n";
+		$this->emit( $c->operator( true ) . "\n" );
 		$this->setAlpha( $this->fillAlpha, $this->groupAlpha * $c->alpha );
 		return $this;
 	}
 
 	public function lineWidth( float $w ) : self {
-		$this->ops .= self::n( $w ) . " w\n";
+		$this->emit( self::n( $w ) . " w\n" );
 		return $this;
 	}
 
 	/** @param 'butt'|'round'|'square' $cap */
 	public function lineCap( string $cap ) : self {
-		$this->ops .= match ( $cap ) {
+		$this->emit( match ( $cap ) {
 			'round' => 1, 'square' => 2, default => 0
-		} . " J\n";
+		} . " J\n" );
 		return $this;
 	}
 
 	/** @param 'miter'|'round'|'bevel' $join */
 	public function lineJoin( string $join ) : self {
-		$this->ops .= match ( $join ) {
+		$this->emit( match ( $join ) {
 			'round' => 1, 'bevel' => 2, default => 0
-		} . " j\n";
+		} . " j\n" );
 		return $this;
 	}
 
 	public function miterLimit( float $limit ) : self {
-		$this->ops .= self::n( max( 1.0, $limit ) ) . " M\n";
+		$this->emit( self::n( max( 1.0, $limit ) ) . " M\n" );
 		return $this;
 	}
 
 	/** @param list<float> $pattern empty for solid lines */
 	public function dash( array $pattern = [], float $phase = 0 ) : self {
-		$this->ops .= '[' . implode( ' ', array_map( self::n( ... ), $pattern ) ) . '] ' . self::n( $phase ) . " d\n";
+		$this->emit( '[' . implode( ' ', array_map( self::n( ... ), $pattern ) ) . '] ' . self::n( $phase ) . " d\n" );
 		return $this;
 	}
 
 	/** Concatenate a matrix given in PDF space. */
 	public function transform( float $a, float $b, float $c, float $d, float $e, float $f ) : self {
-		$this->ops .= implode( ' ', array_map( self::n( ... ), [$a, $b, $c, $d, $e, $f] ) ) . " cm\n";
+		$this->emit( implode( ' ', array_map( self::n( ... ), [$a, $b, $c, $d, $e, $f] ) ) . " cm\n" );
 		return $this;
 	}
 
@@ -195,29 +210,29 @@ final class Canvas {
 	// ------------------------------------------------------------------
 
 	public function moveTo( float $x, float $y ) : self {
-		$this->ops .= self::n( $x ) . ' ' . self::n( $this->y( $y ) ) . " m\n";
+		$this->emit( self::n( $x ) . ' ' . self::n( $this->y( $y ) ) . " m\n" );
 		return $this;
 	}
 
 	public function lineTo( float $x, float $y ) : self {
-		$this->ops .= self::n( $x ) . ' ' . self::n( $this->y( $y ) ) . " l\n";
+		$this->emit( self::n( $x ) . ' ' . self::n( $this->y( $y ) ) . " l\n" );
 		return $this;
 	}
 
 	public function curveTo( float $x1, float $y1, float $x2, float $y2, float $x3, float $y3 ) : self {
-		$this->ops .= implode( ' ', [
+		$this->emit( implode( ' ', [
 			self::n( $x1 ), self::n( $this->y( $y1 ) ), self::n( $x2 ), self::n( $this->y( $y2 ) ), self::n( $x3 ), self::n( $this->y( $y3 ) ),
-		] ) . " c\n";
+		] ) . " c\n" );
 		return $this;
 	}
 
 	public function closePath() : self {
-		$this->ops .= "h\n";
+		$this->emit( "h\n" );
 		return $this;
 	}
 
 	public function rect( float $x, float $y, float $w, float $h ) : self {
-		$this->ops .= self::n( $x ) . ' ' . self::n( $this->y( $y + $h ) ) . ' ' . self::n( $w ) . ' ' . self::n( $h ) . " re\n";
+		$this->emit( self::n( $x ) . ' ' . self::n( $this->y( $y + $h ) ) . ' ' . self::n( $w ) . ' ' . self::n( $h ) . " re\n" );
 		return $this;
 	}
 
@@ -286,28 +301,28 @@ final class Canvas {
 	}
 
 	public function fill( bool $evenOdd = false ) : self {
-		$this->ops .= ( $evenOdd ? 'f*' : 'f' ) . "\n";
+		$this->emit( ( $evenOdd ? 'f*' : 'f' ) . "\n" );
 		return $this;
 	}
 
 	public function stroke() : self {
-		$this->ops .= "S\n";
+		$this->emit( "S\n" );
 		return $this;
 	}
 
 	public function fillAndStroke( bool $evenOdd = false ) : self {
-		$this->ops .= ( $evenOdd ? 'B*' : 'B' ) . "\n";
+		$this->emit( ( $evenOdd ? 'B*' : 'B' ) . "\n" );
 		return $this;
 	}
 
 	/** Intersect the clipping region with the current path. */
 	public function clip( bool $evenOdd = false ) : self {
-		$this->ops .= ( $evenOdd ? 'W*' : 'W' ) . " n\n";
+		$this->emit( ( $evenOdd ? 'W*' : 'W' ) . " n\n" );
 		return $this;
 	}
 
 	public function endPath() : self {
-		$this->ops .= "n\n";
+		$this->emit( "n\n" );
 		return $this;
 	}
 
@@ -334,6 +349,7 @@ final class Canvas {
 		float $letterSpacing = 0.0,
 		float $horizontalScale = 100.0,
 		?bool $rtl = null,
+		float $wordSpacing = 0.0,
 	) : self {
 		if ( '' === $text ) {
 			return $this;
@@ -351,10 +367,9 @@ final class Canvas {
 		}
 		$shaped = $face->shapes( $text ) || ( $rtl && $face->font instanceof TrueTypeFont );
 		$name = $this->use( $this->resources->font( $face->font ) );
-		$ops = "BT\n/{$name} " . self::n( $size ) . " Tf\n";
-		if ( null !== $color ) {
-			$ops .= $color->operator( false ) . "\n";
-		}
+		$font = "/{$name} " . self::n( $size ) . " Tf\n";
+		$fill = null !== $color ? $color->operator( false ) . "\n" : '';
+		$ops = '';
 		$skew = $face->syntheticItalic ? 0.21 : 0;
 		if ( $shaped ) {
 			$letterSpacing = 0.0; // spacing would break joins and mark positions
@@ -376,19 +391,63 @@ final class Canvas {
 		}
 		$ops .= '1 0 ' . self::n( $skew ) . ' 1 ' . self::n( $x ) . ' ' . self::n( $this->y( $baseline ) ) . " Tm\n";
 		if ( $shaped ) {
-			/** @var TrueTypeFont $font */
-			$font = $face->font;
-			$ops .= $font->showShaped( $text, $rtl, $size );
+			/** @var TrueTypeFont $ttf */
+			$ttf = $face->font;
+			$ops .= $ttf->showShaped( $text, $rtl, $size );
+		} elseif ( 0.0 != $wordSpacing && ! $rtl && str_contains( $text, ' ' ) ) {
+			$ops .= $this->spacedWords( $text, $face, $size, $wordSpacing * 100 / $horizontalScale );
 		} else {
 			$encoded = $face->font->encode( $rtl ? self::reverse( Bidi::mirrorString( $text ) ) : $text );
 			$ops .= $encoded . ( '[' === $encoded[0] ? " TJ\n" : " Tj\n" );
 		}
 		$this->setAlpha( $this->groupAlpha * ( $color?->alpha ?? 1.0 ), $this->groupAlpha * ( $color?->alpha ?? 1.0 ) );
-		// Tr, Tc, Tz, line width and stroke colour belong to the graphics
-		// state and outlive ET, so isolate them from following drawing.
-		$isolate = $face->syntheticBold || 0.0 != $letterSpacing || 100.0 != $horizontalScale;
-		$this->ops .= $isolate ? "q\n" . $ops . "ET\nQ\n" : $ops . "ET\n";
+		// Tr, Tc, Tw, Tz, line width and stroke colour belong to the
+		// graphics state and outlive ET, so isolate them from what follows.
+		if ( $face->syntheticBold || 0.0 != $letterSpacing || 100.0 != $horizontalScale || 0.0 != $wordSpacing ) {
+			$this->emit( "q\nBT\n" . $font . $fill . $ops . "ET\nQ\n" );
+			return $this;
+		}
+		// Plain text continues the text object of the text drawn just
+		// before it, if nothing came between, setting only what changed.
+		if ( ! $this->textOpen ) {
+			$this->emit( "BT\n" );
+			$this->textOpen = true;
+			$this->textFont = $this->textFill = '';
+		}
+		if ( $font !== $this->textFont ) {
+			$this->ops .= $font;
+			$this->textFont = $font;
+		}
+		if ( '' !== $fill && $fill !== $this->textFill ) {
+			$this->ops .= $fill;
+			$this->textFill = $fill;
+		}
+		$this->ops .= $ops;
 		return $this;
+	}
+
+	/**
+	 * Show text with extra space after each space character, as one
+	 * operation: Tw for single-byte fonts, and for the two-byte encoding of
+	 * embedded fonts (which Tw does not affect) a TJ array with an offset
+	 * after each space.
+	 */
+	private function spacedWords( string $text, FontFace $face, float $size, float $spacing ) : string {
+		if ( ! $face->font instanceof TrueTypeFont ) {
+			return self::n( $spacing ) . " Tw\n" . $face->font->encode( $text ) . " Tj\n";
+		}
+		$offset = self::n( -$spacing * 1000 / $size );
+		$words = explode( ' ', $text );
+		$last = count( $words ) - 1;
+		$items = [];
+		foreach ( $words as $i => $word ) {
+			$encoded = $face->font->encode( $i < $last ? $word . ' ' : $word );
+			$items[] = '[' === $encoded[0] ? substr( $encoded, 1, -1 ) : $encoded;
+			if ( $i < $last ) {
+				$items[] = $offset;
+			}
+		}
+		return '[' . implode( ' ', $items ) . "] TJ\n";
 	}
 
 	private static function reverse( string $text ) : string {
@@ -402,7 +461,7 @@ final class Canvas {
 	public function image( Image $image, float $x, float $y, float $w, float $h ) : self {
 		$name = $this->use( $this->resources->image( $image ) );
 		$this->setAlpha( $this->groupAlpha, $this->strokeAlpha );
-		$this->ops .= "q\n" . self::n( $w ) . ' 0 0 ' . self::n( $h ) . ' ' . self::n( $x ) . ' ' . self::n( $this->y( $y + $h ) ) . " cm\n/{$name} Do\nQ\n";
+		$this->emit( "q\n" . self::n( $w ) . ' 0 0 ' . self::n( $h ) . ' ' . self::n( $x ) . ' ' . self::n( $this->y( $y + $h ) ) . " cm\n/{$name} Do\nQ\n" );
 		return $this;
 	}
 
@@ -432,7 +491,7 @@ final class Canvas {
 		}
 		$name = $this->use( $this->resources->shading( $g->shading( array_map( 'floatval', $coords ) ) ) );
 		$this->setAlpha( $this->groupAlpha, $this->strokeAlpha );
-		$this->ops .= "/{$name} sh\n";
+		$this->emit( "/{$name} sh\n" );
 		return $this->restore();
 	}
 
@@ -451,7 +510,7 @@ final class Canvas {
 			: [$c[0], $this->y( $c[1] ), max( 0.0, $c[2] ), $c[3], $this->y( $c[4] ), max( 0.0, $c[5] )];
 		$name = $this->use( $this->resources->shading( $g->shading( $pdf ) ) );
 		$this->setAlpha( $this->groupAlpha, $this->strokeAlpha );
-		$this->ops .= "/{$name} sh\n";
+		$this->emit( "/{$name} sh\n" );
 		return $this;
 	}
 }

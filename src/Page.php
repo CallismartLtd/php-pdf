@@ -280,6 +280,16 @@ final class Page {
 		return $this;
 	}
 
+	/**
+	 * A function giving the width of text in points: the face's own widths
+	 * when no fallback fonts are set, else measure().
+	 */
+	private function measurer( FontFace $face, float $size ) : ?\Closure {
+		return $this->document->fonts()->fallbackFaces( $this->fontWeight, $this->fontStyle )
+			? fn ( string $t ) : float => $this->measure( $t, $face, $size )
+			: null; // TextWrapper's default
+	}
+
 	/** Width of text in points, measured with the fonts it will be drawn with. */
 	private function measure( string $text, FontFace $face, float $size ) : float {
 		$fallbacks = $this->document->fonts()->fallbackFaces( $this->fontWeight, $this->fontStyle );
@@ -388,7 +398,7 @@ final class Page {
 		$i = 0;
 		foreach ( preg_split( '/\r\n|\r|\n/', $text ) ?: [] as $paragraph ) {
 			$level = $this->levelOf( $paragraph );
-			$lines = TextWrapper::wrap( $paragraph, $face, $size, $wPt, $this->letterSpacing, fn ( string $t ) : float => $this->measure( $t, $face, $size ) );
+			$lines = TextWrapper::wrap( $paragraph, $face, $size, $wPt, $this->letterSpacing, $this->measurer( $face, $size ) );
 			$last = count( $lines ) - 1;
 			foreach ( $lines as $n => $line ) {
 				$this->drawLine( $xPt, $top + $i++ * $lh + $offset, $wPt, $line, $align, $n < $last, $face, $size, $level );
@@ -400,7 +410,21 @@ final class Page {
 
 	/** Draw a line stretched to the column width by widening its spaces. */
 	private function justifyLine( float $x, float $baseline, float $width, string $line, FontFace $face, float $size, int $level ) : void {
-		$runs = 0 === $level && ! Bidi::hasRtl( $line ) ? [['text' => $line, 'level' => 0]] : Bidi::visualRuns( $line, $level );
+		$ltr = 0 === $level && ! Bidi::hasRtl( $line );
+		// The common case, one left-to-right run in one font: a single text
+		// operation with word spacing.
+		if ( $ltr && ! $face->shapes( $line ) && ! $this->document->fonts()->fallbackFaces( $this->fontWeight, $this->fontStyle ) ) {
+			$words = explode( ' ', $line );
+			$natural = 0.0;
+			foreach ( $words as $word ) {
+				$natural += $face->width( $word, $size, $this->letterSpacing );
+			}
+			$spaces = count( $words ) - 1;
+			$natural += $spaces * $face->width( ' ', $size, $this->letterSpacing );
+			$this->canvas->text( $x, $baseline, $line, $face, $size, $this->textColor, $this->letterSpacing, 100.0, false, ( $width - $natural ) / $spaces );
+			return;
+		}
+		$runs = $ltr ? [['text' => $line, 'level' => 0]] : Bidi::visualRuns( $line, $level );
 		// words and spaces in display order
 		$tokens = [];
 		foreach ( $runs as $run ) {
@@ -466,7 +490,7 @@ final class Page {
 		$lh = $size * $this->lineHeight;
 		$offset = $this->baselineOffset( $face, $size );
 		$level = $this->levelOf( $paragraph );
-		$lines = TextWrapper::wrap( $paragraph, $face, $size, $wPt, $this->letterSpacing, fn ( string $t ) : float => $this->measure( $t, $face, $size ) );
+		$lines = TextWrapper::wrap( $paragraph, $face, $size, $wPt, $this->letterSpacing, $this->measurer( $face, $size ) );
 		$last = count( $lines ) - 1;
 		$page = $this;
 		foreach ( $lines as $n => $line ) {

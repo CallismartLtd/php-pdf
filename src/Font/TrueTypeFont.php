@@ -99,7 +99,7 @@ final class TrueTypeFont implements FontInterface {
 	}
 
 	public static function fromString( string $data, int $index = 0 ) : self {
-		return new self( $data, $index, md5( $data ) );
+		return new self( $data, $index, hash( 'xxh128', $data ) );
 	}
 
 	private function parseDirectory( int $index ) : void {

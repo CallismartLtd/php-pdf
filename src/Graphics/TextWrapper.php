@@ -21,16 +21,32 @@ final class TextWrapper {
 		foreach ( preg_split( '/\r\n|\r|\n/', $text ) ?: [] as $paragraph ) {
 			$words = preg_split( '/[ \t]+/', $paragraph ) ?: [];
 			$line = '';
+			$lineWidth = 0.0;
+			// Slack for the one kerning pair that adding a word to the line
+			// leaves out (last character and space): lines this close to
+			// the limit are measured whole.
+			$slack = 0.05 * $size;
 			foreach ( $words as $word ) {
-				$candidate = '' === $line ? $word : $line . ' ' . $word;
-				if ( '' !== $line && $measure( $candidate ) > $maxWidth ) {
-					$out[] = $line;
+				if ( '' === $line ) {
 					$line = $word;
+					$lineWidth = $measure( $word );
 				} else {
-					$line = $candidate;
+					$candidate = $line . ' ' . $word;
+					$width = $lineWidth + $measure( ' ' . $word );
+					if ( $width > $maxWidth - $slack && $width < $maxWidth + $slack ) {
+						$width = $measure( $candidate );
+					}
+					if ( $width > $maxWidth ) {
+						$out[] = $line;
+						$line = $word;
+						$lineWidth = $measure( $word );
+					} else {
+						$line = $candidate;
+						$lineWidth = $width;
+					}
 				}
 				// Break words that are longer than a full line.
-				while ( $measure( $line ) > $maxWidth && mb_strlen( $line ) > 1 ) {
+				while ( $lineWidth > $maxWidth && mb_strlen( $line ) > 1 ) {
 					$chars = mb_str_split( $line );
 					$part = '';
 					foreach ( $chars as $i => $ch ) {
@@ -41,6 +57,7 @@ final class TextWrapper {
 					}
 					$out[] = $part;
 					$line = mb_substr( $line, mb_strlen( $part ) );
+					$lineWidth = $measure( $line );
 				}
 			}
 			$out[] = $line;

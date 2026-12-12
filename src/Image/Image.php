@@ -102,7 +102,7 @@ final class Image {
 			throw new PdfException( 'Invalid JPEG: no frame header found' );
 		}
 		[$w, $h, $bits, $comps] = $info;
-		$img = new self( $w, $h, md5( $data ) );
+		$img = new self( $w, $h, hash( 'xxh128', $data ) );
 		$img->data = $data;
 		$img->dict = [
 			'Type' => 'XObject', 'Subtype' => 'Image', 'Width' => $w, 'Height' => $h,
@@ -160,7 +160,7 @@ final class Image {
 		$h = $ihdr['height'];
 		$depth = $ihdr['depth'];
 		$color = $ihdr['color'];
-		$img = new self( $w, $h, md5( $data ) );
+		$img = new self( $w, $h, hash( 'xxh128', $data ) );
 		$channels = match ( $color ) {
 			0 => 1, 2 => 3, 3 => 1, 4 => 2, 6 => 4, default => throw new PdfException( 'Unknown PNG colour type' )
 		};
